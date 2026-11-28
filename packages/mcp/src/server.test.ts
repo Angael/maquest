@@ -6,7 +6,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
-import { Project } from '@maquest/core'
+import { Project, sha256 } from '@maquest/core'
 
 const server = path.join(path.dirname(fileURLToPath(import.meta.url)), 'index.ts')
 
@@ -220,4 +220,44 @@ test('agents draw a map with layers and export it to svg', async (t) => {
   const exported = await call('map', { action: 'export', id })
   assert.equal(exported.isError, false, exported.text)
   assert.match(fs.readFileSync(path.join(p.root, 'media', `${id}.svg`), 'utf8'), /<svg xmlns="http:\/\/www.w3.org\/2000\/svg"/)
+})
+
+const hash = (s: string) => sha256(new TextEncoder().encode(s))
+
+test('sync conflicts are announced once and an agent can merge them', async (t) => {
+  const { p, call } = await connect(t)
+  assert.match((await call('sync', {})).text, /not synced to the cloud/)
+  // A conflict as a sync records it: this computer's file, the last synced copy and the other computer's version.
+  const rel = 'notes/plot.md'
+  fs.mkdirSync(path.join(p.root, 'notes'), { recursive: true })
+  fs.writeFileSync(path.join(p.root, rel), 'Start\nmine\nEnd\n')
+  const dir = path.join(p.root, '.maquest', 'sync')
+  const [base, local, remote] = ['Start\nold\nEnd\n', 'Start\nmine\nEnd\n', 'Start\ntheirs\nEnd\n']
+  for (const [sub, text] of [
+    ['base', base],
+    ['remote', remote],
+  ]) {
+    fs.mkdirSync(path.join(dir, sub), { recursive: true })
+    fs.writeFileSync(path.join(dir, sub, hash(text)), text)
+  }
+  fs.writeFileSync(
+    path.join(dir, 'state.json'),
+    JSON.stringify({
+      server: 'x',
+      projectId: 'p1',
+      rev: 1,
+      base: {},
+      stat: {},
+      conflicts: [{ path: rel, base: hash(base), local: hash(local), remote: hash(remote), kind: 'text', at: '' }],
+    }),
+  )
+  const first = await call('find', {})
+  assert.match(first.text, /SYNC CONFLICTS: 1 file was changed on both[\s\S]*notes\/plot\.md/)
+  assert.doesNotMatch((await call('find', {})).text, /SYNC CONFLICTS/)
+  const view = await call('sync', { action: 'conflict', path: rel })
+  assert.match(view.text, /<<<<<<< this computer\nmine\n\|\|\|\|\|\|\| last synced\nold\n=======\ntheirs\n>>>>>>> other computer/)
+  assert.equal((await call('sync', { action: 'resolve', path: rel, content: view.text })).isError, true, 'markers are refused')
+  const done = await call('sync', { action: 'resolve', path: rel, content: 'Start\nmine and theirs\nEnd\n' })
+  assert.match(done.text, /resolved notes\/plot\.md[\s\S]*no conflicts left/)
+  assert.equal(fs.readFileSync(path.join(p.root, rel), 'utf8'), 'Start\nmine and theirs\nEnd\n')
 })
