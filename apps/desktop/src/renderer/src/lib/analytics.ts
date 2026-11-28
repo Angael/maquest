@@ -12,6 +12,8 @@ type Events = {
   edge_added: { type: string }
   board_created: void
   manuscript_exported: void
+  project_exported: void
+  project_imported: { kind: string }
   agent_command_copied: void
   update_installed: void
   usage_stats_disabled: void
@@ -56,6 +58,12 @@ export function trackCall({ method, args, result }: Call) {
       return analytics.track('edge_added', { type: (args[0] as { type?: string }).type ?? 'auto' })
     case 'createBoard':
       return analytics.track('board_created')
+    case 'exportProject':
+      if (result) analytics.track('project_exported')
+      return
+    case 'importProject':
+      if (result) analytics.track('project_imported', { kind })
+      return
     case 'exportManuscript':
       if (result) analytics.track('manuscript_exported')
       return

@@ -6,7 +6,9 @@ import { setSpellcheck } from './contextMenu'
 import chokidar, { type FSWatcher } from 'chokidar'
 import {
   Project,
+  importProjectArchive,
   writeAgentFiles,
+  writeProjectArchive,
   entityOf,
   freeRefKey,
   onBoard,
@@ -198,6 +200,40 @@ export const handlers = {
       return openProject(root)
     }
     return openProject(dir)
+  },
+  /** Saves the open project as a .zip (without git history or machine-specific agent config). Resolves to the file, or null if cancelled. */
+  exportProject: async () => {
+    const project = p()
+    const r = await dialog.showSaveDialog({
+      title: `Export “${project.config().name}”`,
+      defaultPath: path.join(app.getPath('documents'), `${path.basename(project.root)}.zip`),
+      filters: [{ name: 'Zip archive', extensions: ['zip'] }],
+    })
+    if (r.canceled || !r.filePath) return null
+    const file = path.extname(r.filePath) ? r.filePath : `${r.filePath}.zip`
+    return writeProjectArchive(project.root, file).file
+  },
+  /** Picks an exported project .zip and a folder to unpack it into (an empty folder becomes the project itself), then opens it. Resolves to the opened project, or null if cancelled. */
+  importProject: async () => {
+    const archive = await dialog.showOpenDialog({
+      title: 'Import a Maquest project archive',
+      properties: ['openFile'],
+      filters: [{ name: 'Zip archive', extensions: ['zip'] }],
+    })
+    const file = archive.filePaths[0]
+    if (archive.canceled || !file) return null
+    const target = await dialog.showOpenDialog({
+      title: 'Choose where to put the imported project',
+      defaultPath: app.getPath('documents'),
+      properties: ['openDirectory', 'createDirectory'],
+    })
+    const parent = target.filePaths[0]
+    if (target.canceled || !parent) return null
+    const root = importProjectArchive(new Uint8Array(fs.readFileSync(file)), parent, {
+      fallbackName: path.basename(file, path.extname(file)),
+      intoParent: true,
+    })
+    return openProject(root)
   },
   reveal: (rel?: string) => {
     if (rel) shell.showItemInFolder(p().resolve(rel))

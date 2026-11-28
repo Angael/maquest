@@ -8,8 +8,10 @@ import {
   ArrowLeft,
   ArrowRight,
   BookMarked,
+  FileArchive,
   FileDown,
   FileText,
+  FolderInput,
   FolderOpen,
   FolderSearch,
   GitBranch,
@@ -40,6 +42,7 @@ import { travel } from '../lib/history'
 import { useCreateNode } from '../lib/actions'
 import { useLeaveProject } from '../lib/project'
 import { exportManuscript } from '../lib/manuscript'
+import { exportProject, importProject } from '../lib/archive'
 import { setUsageStats, usageStatsEnabled } from '../lib/analytics'
 import { MOD } from '../lib/shortcuts'
 import { Kbd, Shortcut } from './ui'
@@ -472,6 +475,20 @@ function useCommands(): PaletteCommand[] {
     ...(selected
       ? [{ id: 'file', label: `Open “${selected.title}” file`, icon: FileText, keywords: ['markdown', 'editor'], run: () => void api.openFile(selected.path) }]
       : []),
+    {
+      id: 'export-project',
+      label: 'Export project…',
+      icon: FileArchive,
+      keywords: ['zip', 'archive', 'backup', 'save', 'download'],
+      run: () => void exportProject(),
+    },
+    {
+      id: 'import-project',
+      label: 'Import project…',
+      icon: FolderInput,
+      keywords: ['zip', 'archive', 'backup', 'restore', 'open'],
+      run: () => void importProject(leave),
+    },
     { id: 'open', label: 'Open folder…', icon: FolderOpen, shortcut: `${MOD}+O`, keywords: ['project'], run: () => void leave(() => api.pickFolder()) },
     ...(isRepo
       ? [{ id: 'sync', label: 'Sync with git remote', icon: GitBranch, keywords: ['pull', 'push'], run: () => void syncProject({ manual: true }) }]

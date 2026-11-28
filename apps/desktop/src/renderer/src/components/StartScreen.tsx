@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Copy, FolderOpen, FolderSearch, MoreHorizontal, Trash2, X } from 'lucide-react'
+import { AlertTriangle, Copy, FolderInput, FolderOpen, FolderSearch, MoreHorizontal, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { PROJECT_KINDS, type ProjectKind } from '@maquest/core/schema'
 import { api } from '../lib/api'
@@ -182,10 +182,14 @@ export function StartScreen() {
             <p className="mt-2 text-xs text-fg-faint">You’ll choose where the project folder goes.</p>
           </form>
 
-          <div className="mt-3 flex justify-center">
+          <div className="mt-3 flex justify-center gap-2">
             <Button size="md" disabled={busy} onClick={() => void run(() => api.pickFolder(), undefined, 'Opening a project folder')}>
               <FolderOpen size={14} aria-hidden />
               Open folder…
+            </Button>
+            <Button size="md" disabled={busy} onClick={() => void run(() => api.importProject(), undefined, 'Importing a project archive')}>
+              <FolderInput size={14} aria-hidden />
+              Import project…
             </Button>
           </div>
 

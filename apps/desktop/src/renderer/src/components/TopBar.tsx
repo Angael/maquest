@@ -6,6 +6,8 @@ import {
   Check,
   ChevronDown,
   Copy,
+  FileArchive,
+  FolderInput,
   FolderOpen,
   FolderSearch,
   GitBranch,
@@ -30,6 +32,7 @@ import { useLeaveProject, useOpenFolderShortcut } from '../lib/project'
 import { ProblemsMenu } from './Problems'
 import { contextMenu } from './ContextMenu'
 import { NodeMenu } from './menus/NodeMenu'
+import { exportProject, importProject } from '../lib/archive'
 
 /** Modifier key label for shortcut hints. */
 export const MOD = window.maquest.platform === 'darwin' ? '⌘' : 'Ctrl'
@@ -85,6 +88,13 @@ function ProjectMenu() {
       </MenuItem>
       <MenuItem icon={FolderOpen} shortcut={`${MOD}+O`} onClick={() => void leave(() => api.pickFolder())}>
         Open folder…
+      </MenuItem>
+      <MenuSeparator />
+      <MenuItem icon={FileArchive} onClick={() => void exportProject()}>
+        Export project…
+      </MenuItem>
+      <MenuItem icon={FolderInput} onClick={() => void importProject(leave)}>
+        Import project…
       </MenuItem>
       {others.length > 0 && (
         <>
