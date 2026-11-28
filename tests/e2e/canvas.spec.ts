@@ -185,7 +185,7 @@ test('clicking a sidebar entry pans an off-screen card into view', async ({ desk
   await expect(card).toHaveClass(/selected/)
 })
 
-test('Ctrl+middle drag pans and the wheel zooms', async ({ desktop }) => {
+test('Ctrl+middle drag pans, the wheel pans and Ctrl+wheel zooms', async ({ desktop }) => {
   const { page } = desktop
   const viewport = page.locator('.react-flow__viewport')
   const transform = () => viewport.evaluate((el) => new DOMMatrix(getComputedStyle(el).transform))
@@ -200,9 +200,37 @@ test('Ctrl+middle drag pans and the wheel zooms', async ({ desktop }) => {
   const after = await transform()
   expect(Math.round(after.e - before.e)).toBe(120)
   expect(Math.round(after.f - before.f)).toBe(40)
-  // The wheel zooms.
+  // Like Figma: the wheel pans, Ctrl+wheel (and pinch) zooms.
+  await page.mouse.wheel(30, 50)
+  await expect.poll(async () => Math.round((await transform()).f)).toBeLessThan(Math.round(after.f))
+  const panned = await transform()
+  expect(panned.a).toBeCloseTo(after.a)
+  await page.keyboard.down('Control')
   await page.mouse.wheel(0, -100)
+  await page.keyboard.up('Control')
   await expect.poll(async () => (await transform()).a).toBeGreaterThan(after.a)
+})
+
+test('right drag pans the canvas; a right click in place still opens the menu', async ({ desktop }) => {
+  const { page } = desktop
+  const viewport = page.locator('.react-flow__viewport')
+  const transform = () => viewport.evaluate((el) => new DOMMatrix(getComputedStyle(el).transform))
+  const box = (await page.locator('.react-flow__pane').boundingBox())!
+  const x = box.x + box.width / 2
+  const y = box.y + box.height - 80
+  await page.mouse.move(x, y)
+  const before = await transform()
+  await page.mouse.down({ button: 'right' })
+  await page.mouse.move(x - 100, y - 50, { steps: 5 })
+  await page.mouse.up({ button: 'right' })
+  const after = await transform()
+  expect(Math.round(after.e - before.e)).toBe(-100)
+  expect(Math.round(after.f - before.f)).toBe(-50)
+  await page.waitForTimeout(100)
+  await expect(page.getByRole('menu')).toHaveCount(0)
+
+  await page.mouse.click(x, y, { button: 'right' })
+  await expect(page.getByRole('menu')).toBeVisible()
 })
 
 test('auto-layout runs the chosen style and remembers it', async ({ desktop }) => {
