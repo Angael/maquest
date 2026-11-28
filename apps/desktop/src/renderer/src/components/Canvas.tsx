@@ -1046,6 +1046,8 @@ export function Canvas() {
         multiSelectionKeyCode={['Control', 'Meta', 'Shift']}
         selectionKeyCode={null}
         panOnDrag={false}
+        // Like Figma: scroll and two-finger swipe pan; pinch and Ctrl+scroll zoom.
+        panOnScroll
         deleteKeyCode={null}
         minZoom={0.1}
         onlyRenderVisibleElements

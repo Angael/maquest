@@ -42,6 +42,7 @@ import { moveSnap, snapOf, useMapUI } from './mapStore'
 import { addObject, addToken, duplicateIds, moveIds, patchObject, removeIds, reorder, snapPoint, snapTo, snapToken, withExplored } from './edit'
 import { ArrowDown, ArrowUp, BoxSelect, BringToFront, CopyPlus, DoorOpen, Layers, Maximize, SendToBack, Trash2 } from 'lucide-react'
 import { openContextMenu } from '../ContextMenu'
+import { useRightDragPan } from '../../lib/rightDragPan'
 import { MenuItem, MenuLabel, MenuSeparator, MenuSub } from '../ui'
 
 type View = { x: number; y: number; s: number }
@@ -155,16 +156,27 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
     return step(tool, e)
   }
 
-  // Wheel zooms around the cursor (pinch arrives as ctrl+wheel).
+  // Like Figma: scroll and two-finger swipe pan; pinch (ctrl+wheel) and Ctrl+scroll zoom around the cursor.
   useEffect(() => {
     const el = host.current
     if (!el) return
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientHeight : 1
+      const dx = e.deltaX * unit
+      const dy = e.deltaY * unit
+      if (!(e.ctrlKey || e.metaKey)) {
+        setView((cur) => {
+          const c = cur ?? { x: 0, y: 0, s: 30 }
+          return { ...c, x: c.x - dx, y: c.y - dy }
+        })
+        return
+      }
       const r = el.getBoundingClientRect()
       setView((cur) => {
         const c = cur ?? { x: 0, y: 0, s: 30 }
-        const factor = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015))
+        // Pinch sends small deltas; a mouse wheel notch with Ctrl sends ~100.
+        const factor = Math.exp(-dy * (Math.abs(dy) < 50 ? 0.01 : 0.0015))
         const s = Math.min(400, Math.max(2, c.s * factor))
         const mx = e.clientX - r.left
         const my = e.clientY - r.top
@@ -247,6 +259,13 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
   const tool = spacePan ? 'pan' : ui.tool
   const selectedObject = ui.selected.length === 1 ? shown.objects.find((o) => o.id === ui.selected[0]) : undefined
   const selectedToken = ui.selected.length === 1 ? shown.tokens.find((t) => t.id === ui.selected[0]) : undefined
+
+  // Right drag pans; a right click that cancels a drawing or drag doesn't.
+  useRightDragPan(
+    host,
+    (dx, dy) => setView((cur) => (cur ? { ...cur, x: cur.x + dx, y: cur.y + dy } : cur)),
+    () => !(gesture.current || pen || ruler || drawing || stroke),
+  )
 
   /** Drops whatever is being drawn or dragged (right click, Esc): nothing is saved. */
   const cancel = () => {

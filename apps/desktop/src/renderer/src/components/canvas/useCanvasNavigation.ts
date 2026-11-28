@@ -1,11 +1,17 @@
 import { useEffect, type RefObject } from 'react'
 import { useReactFlow } from '@xyflow/react'
+import { useRightDragPan } from '../../lib/rightDragPan'
 
 /**
  * Middle drag pans regardless of held modifiers (xyflow refuses to pan with Ctrl held).
+ * Right drag pans too; a right click in place still opens the menu.
  */
 export function useCanvasNavigation(ref: RefObject<HTMLElement | null>) {
   const flow = useReactFlow()
+  useRightDragPan(ref, (dx, dy) => {
+    const v = flow.getViewport()
+    void flow.setViewport({ x: v.x + dx, y: v.y + dy, zoom: v.zoom })
+  })
 
   useEffect(() => {
     const el = ref.current
