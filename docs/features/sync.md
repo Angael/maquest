@@ -111,8 +111,23 @@ other owners' projects return `404 not_found`.
 
 ## Status
 
-First iteration in progress on `feat/cloud-sync`.
+First iteration implemented on `feat/cloud-sync`: service, core engine, MCP tool, desktop app, start screen.
+
+To go live (the author's steps, outside the repo):
+
+1. Google Cloud Console: create an OAuth client of type **Web application** with redirect URI
+   `https://maquest-sync.widacki.me/auth/callback`. Use the consent screen in Testing mode, with both emails as test
+   users.
+2. Dokploy: an application built from this repo with Dockerfile `services/sync/Dockerfile` and context
+   `services/sync`; a volume on `/data`; domain `maquest-sync.widacki.me` → port 8080 with HTTPS; env
+   `PUBLIC_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ALLOWED_EMAILS`.
+
+Ideas for later: show sync progress for large uploads; a pull while a project is open in another window.
 
 ## Log
 
-- 2026-11-29: Design agreed with the author; implementation started.
+- 2026-11-29: Design agreed with the author.
+- 2026-11-29: First iteration landed. Go service (24 MB image) with tests; core engine with JSON-by-id, frontmatter
+  and diff3 merges, later `updated` stamp wins; MCP `sync` tool and notices; desktop sign-in, upload/download, cloud
+  status button, conflict dialog; start screen lists projects on this computer and in the cloud and no longer
+  auto-opens. Git integration removed. e2e covers two computers with a conflict against the real service.
