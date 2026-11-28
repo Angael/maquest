@@ -28,8 +28,8 @@ function same(a: Json, b: Json): boolean {
   return false
 }
 
-/** Decides a leaf both sides changed; returning 'ours' takes this computer's value instead of failing. */
-export type Prefer = (keys: string[]) => 'ours' | undefined
+/** Decides a leaf both sides changed: which side's value to take instead of failing. */
+export type Prefer = (keys: string[], ours: Json, theirs: Json) => 'ours' | 'theirs' | undefined
 
 /** Places ids that only `theirs` has right after the item that precedes them there. */
 function order(ours: string[], theirs: string[], keep: Set<string>): string[] {
@@ -80,7 +80,9 @@ function mergeValue(base: Json, ours: Json, theirs: Json, prefer: Prefer, keys: 
     for (const x of theirs) if (!out.includes(x) && !removed.has(x)) out.push(x)
     return out
   }
-  if (prefer(keys) === 'ours') return ours
+  const pick = prefer(keys, ours, theirs)
+  if (pick === 'ours') return ours
+  if (pick === 'theirs') return theirs
   throw new Conflict(keys.join('.'))
 }
 
@@ -88,6 +90,28 @@ function mergeValue(base: Json, ours: Json, theirs: Json, prefer: Prefer, keys: 
 const preferLayout: Prefer = (keys) =>
   keys.some((k) => k === 'layout' || k === 'viewport') || ['x', 'y', 'width', 'height'].includes(keys.at(-1) ?? '') ? 'ours' : undefined
 const never: Prefer = () => undefined
+/** Every save stamps `updated`; when both computers saved, the later stamp stands. */
+const laterUpdate: Prefer = (keys, ours, theirs) =>
+  keys.length === 1 && keys[0] === 'updated' && typeof ours === 'string' && typeof theirs === 'string' ? (ours >= theirs ? 'ours' : 'theirs') : undefined
+/** The frontmatter block of a markdown text, if any. */
+const frontmatterOf = (s: string) => /^---\r?\n[\s\S]*?\r?\n---/.exec(s)?.[0]
+/** The `updated:` line of a frontmatter block. */
+const UPDATED = /^updated:.*$/m
+
+/**
+ * Gives base and theirs this computer's `updated` stamp, so a conflict shown to a person or an agent is only about
+ * what they wrote. Merging resolves the stamp on its own.
+ */
+export function alignStamps(base: string, ours: string, theirs: string): [string, string, string] {
+  const head = frontmatterOf(ours)
+  const stamp = head && UPDATED.exec(head)?.[0]
+  if (!stamp) return [base, ours, theirs]
+  const align = (s: string) => {
+    const h = frontmatterOf(s)
+    return h && UPDATED.test(h) ? h.replace(UPDATED, stamp) + s.slice(h.length) : s
+  }
+  return [align(base), ours, align(theirs)]
+}
 
 export function mergeJson(base: Json, ours: Json, theirs: Json, prefer: Prefer = never): { ok: true; value: Json } | { ok: false } {
   try {
@@ -115,6 +139,7 @@ export function mergeText(base: string, ours: string, theirs: string): string | 
 
 /** The text with conflict markers around the parts both sides changed, for an agent to resolve. */
 export function conflictText(base: string, ours: string, theirs: string): string {
+  ;[base, ours, theirs] = alignStamps(base, ours, theirs)
   const out: string[] = []
   for (const block of diff3Merge(lines(ours), lines(base), lines(theirs))) {
     if (!block.conflict) out.push(...(block.ok ?? []))
@@ -132,6 +157,14 @@ export function conflictText(base: string, ours: string, theirs: string): string
   return out.join('\n')
 }
 
+/** Just the parts both sides changed, each side's lines joined, for showing a conflict to a person. */
+export function conflictHunks(base: string, ours: string, theirs: string): { mine: string; theirs: string }[] {
+  ;[base, ours, theirs] = alignStamps(base, ours, theirs)
+  return diff3Merge(lines(ours), lines(base), lines(theirs)).flatMap((b) =>
+    b.conflict ? [{ mine: b.conflict.a.join('\n'), theirs: b.conflict.b.join('\n') }] : [],
+  )
+}
+
 function parseJson(text: string): { ok: true; value: Json } | { ok: false } {
   try {
     return { ok: true, value: JSON.parse(text) as Json }
@@ -145,7 +178,7 @@ const hasFm = (s: string) => /^---\r?\n/.test(s)
 function mergeMarkdown(base: string, ours: string, theirs: string): string | null {
   if (![base, ours, theirs].some(hasFm)) return mergeText(base, ours, theirs)
   const [b, o, t] = [base, ours, theirs].map((s) => parseFrontmatter(s))
-  const data = mergeJson(b.data, o.data, t.data)
+  const data = mergeJson(b.data, o.data, t.data, laterUpdate)
   const body = mergeText(b.body, o.body, t.body)
   if (!data.ok || body === null) return null
   // Keep this computer's frontmatter text as written when the metadata didn't change.

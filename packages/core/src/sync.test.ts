@@ -6,6 +6,7 @@ import path from 'node:path'
 import { Project } from './project'
 import {
   SyncError,
+  conflictHunks,
   linkProject,
   mergeFile,
   mergeJson,
@@ -82,6 +83,7 @@ const write = (root: string, rel: string, text: string) => {
   fs.mkdirSync(path.dirname(path.join(root, rel)), { recursive: true })
   fs.writeFileSync(path.join(root, rel), text)
 }
+const enc2 = (s: string) => new TextEncoder().encode(s)
 const enc = (v: unknown) => new TextEncoder().encode(JSON.stringify(v))
 const read = (root: string, rel: string) => fs.readFileSync(path.join(root, rel), 'utf8')
 
@@ -283,4 +285,17 @@ test('JSON and text merges report real conflicts', () => {
   })
   assert.equal(mergeText('a\nb\nc', 'A\nb\nc', 'a\nb\nC'), 'A\nb\nC')
   assert.equal(mergeText('a\nb\nc', 'X\nb\nc', 'Y\nb\nc'), null)
+})
+
+const doc = (stamp: string, body: string) => `---\ntitle: Hall\nupdated: ${stamp}\n---\n\n${body}`
+
+test('save stamps never cause conflicts: the later one stands and conflict views leave them out', () => {
+  const base = doc('2026-01-01T00:00:00.000Z', 'One\nTwo\nThree\nFour\n')
+  const ours = doc('2026-01-02T00:00:00.000Z', 'One!\nTwo\nThree\nFour\n')
+  const theirs = doc('2026-01-03T00:00:00.000Z', 'One\nTwo\nThree\nFour!\n')
+  const merged = new TextDecoder().decode(mergeFile('locations/hall.md', enc2(base), enc2(ours), enc2(theirs))!)
+  assert.match(merged, /updated: 2026-01-03T00:00:00\.000Z/)
+  assert.match(merged, /One!\nTwo\nThree\nFour!/)
+  const clash = doc('2026-01-03T00:00:00.000Z', 'Uno\nTwo\nThree\nFour\n')
+  assert.deepEqual(conflictHunks(base, ours, clash), [{ mine: 'One!', theirs: 'Uno' }])
 })
