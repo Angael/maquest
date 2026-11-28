@@ -2,13 +2,16 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
-import type { _electron } from '@playwright/test'
+import type { _electron, ElectronApplication } from '@playwright/test'
 import { test as base, expect, type Page } from '@playwright/test'
 import { Project } from '../../packages/core/src/index'
 
 const require = createRequire(path.resolve('apps/desktop/package.json'))
 
-export const test = base.extend<{ desktop: { page: Page; project: Project; ids: string[] }; prepare: { run: (project: Project) => void } | undefined }>({
+export const test = base.extend<{
+  desktop: { page: Page; project: Project; ids: string[]; electron: ElectronApplication; temporary: string }
+  prepare: { run: (project: Project) => void } | undefined
+}>({
   /** Runs against the fixture project before the app launches. */
   prepare: [undefined, { option: true }],
   desktop: async ({ playwright, prepare }, use, testInfo) => {
@@ -36,7 +39,7 @@ export const test = base.extend<{ desktop: { page: Page; project: Project; ids: 
       await page.context().tracing.start({ screenshots: true, snapshots: true })
       // Any card: tests that rename nodes before launch (git sync) may never show the fixture titles. The first launch on a cold CI runner is slow.
       await expect(page.locator('.react-flow__node').first()).toBeVisible({ timeout: 30_000 })
-      await use({ page, project, ids })
+      await use({ page, project, ids, electron, temporary })
       if (testInfo.status !== testInfo.expectedStatus) {
         await page.screenshot({ path: testInfo.outputPath('failure.png') })
         await page.context().tracing.stop({ path: testInfo.outputPath('trace.zip') })
