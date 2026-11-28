@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Bot,
   BookMarked,
@@ -10,9 +9,7 @@ import {
   FolderInput,
   FolderOpen,
   FolderSearch,
-  GitBranch,
   Lightbulb,
-  LoaderCircle,
   LogOut,
   Map as MapIcon,
   Network,
@@ -27,7 +24,7 @@ import { useCurrent, useNodes, useRecent } from '../lib/queries'
 import { useUI, type View } from '../lib/store'
 import { Button, IconButton, Menu, MenuItem, MenuLabel, MenuSeparator, Popover, Separator, Shortcut, Tooltip, cn } from './ui'
 import { Logo, TitleBar } from './TitleBar'
-import { syncProject } from './SyncToast'
+import { SyncButton } from './Sync'
 import { useLeaveProject, useOpenFolderShortcut } from '../lib/project'
 import { ProblemsMenu } from './Problems'
 import { contextMenu } from './ContextMenu'
@@ -55,7 +52,7 @@ export function TopBar() {
       <div className="ml-auto flex items-center gap-1 pr-1">
         <ProblemsMenu />
         <SearchTrigger />
-        <GitSyncButton />
+        <SyncButton />
         <AgentPopover />
       </div>
     </TitleBar>
@@ -66,7 +63,7 @@ function ProjectMenu() {
   const { data: current } = useCurrent()
   const { data: recent } = useRecent()
   const leave = useLeaveProject()
-  const others = recent?.filter((r) => r.root !== current?.root).slice(0, 6) ?? []
+  const others = recent?.filter((r) => r.root !== current?.root && !r.missing).slice(0, 6) ?? []
   useOpenFolderShortcut(() => void leave(() => api.pickFolder()))
   return (
     <Menu
@@ -270,31 +267,6 @@ function SearchTrigger() {
       Search
       <Shortcut keys={`${MOD}+K`} className="ml-auto" />
     </button>
-  )
-}
-
-/** Pulls and pushes the project's git repo on demand; hidden when the folder is not a git repo. */
-function GitSyncButton() {
-  const { data: current } = useCurrent()
-  const root = current?.root
-  const qc = useQueryClient()
-  const { data: isRepo } = useQuery({ queryKey: ['app', 'isGitRepo', root], queryFn: () => api.isGitRepo(), enabled: !!root })
-  const [syncing, setSyncing] = useState(false)
-  if (!isRepo) return null
-  return (
-    <IconButton
-      icon={syncing ? LoaderCircle : GitBranch}
-      label={syncing ? 'Syncing with git remote…' : 'Sync with git remote'}
-      aria-busy={syncing}
-      className={cn(syncing && '[&_svg]:animate-spin')}
-      onClick={() => {
-        if (syncing) return
-        setSyncing(true)
-        void syncProject({ manual: true, isCurrent: () => qc.getQueryData<{ root: string } | null>(['app', 'current'])?.root === root }).finally(() =>
-          setSyncing(false),
-        )
-      }}
-    />
   )
 }
 

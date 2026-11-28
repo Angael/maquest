@@ -29,7 +29,8 @@ import {
 } from '@maquest/core'
 import { mapSvg, type MapDefaults, type MapDoc, type MapOp, type RenderOptions } from '@maquest/core/map'
 import { ProjectHistory } from './history'
-import { isGitRepo, syncFromRemote } from './gitSync'
+import * as cloud from './cloud'
+import type { Keep } from '@maquest/core'
 import { logError, report } from './crash'
 import type { CrashReport } from '../shared/crashReport'
 
@@ -39,18 +40,23 @@ let history = new ProjectHistory()
 
 const recentFile = () => path.join(app.getPath('userData'), 'recent.json')
 
+/** Every project folder opened here, most recent first. Folders that are gone stay listed so the start screen can say so. */
 function readRecent(): string[] {
   try {
-    return (JSON.parse(fs.readFileSync(recentFile(), 'utf8')) as string[]).filter((p) => Project.isProject(p))
+    const list = JSON.parse(fs.readFileSync(recentFile(), 'utf8')) as unknown
+    return Array.isArray(list) ? [...new Set(list.filter((p): p is string => typeof p === 'string'))] : []
   } catch {
     return []
   }
 }
 
-function pushRecent(root: string) {
-  const list = [root, ...readRecent().filter((p) => p !== root)].slice(0, 10)
+function writeRecent(list: string[]) {
   fs.mkdirSync(path.dirname(recentFile()), { recursive: true })
   fs.writeFileSync(recentFile(), JSON.stringify(list, null, 2))
+}
+
+function pushRecent(root: string) {
+  writeRecent([root, ...readRecent().filter((p) => p !== root)].slice(0, 30))
 }
 
 /** How agents launch the bundled MCP server: Electron's binary running as plain Node. */
@@ -63,17 +69,42 @@ function broadcast(channel: string, payload?: unknown) {
   for (const w of BrowserWindow.getAllWindows()) w.webContents.send(channel, payload)
 }
 
+/** Sync bookkeeping is not project content; only decisions about conflicts (from MCP) matter to the app. */
+const SYNC_INTERNAL = /[/\\]\.maquest[/\\]sync[/\\](?!resolutions\.json$)/
+const RESOLUTIONS = /[/\\]\.maquest[/\\]sync[/\\]resolutions\.json$/
+
 function watch(root: string) {
   void watcher?.close()
   let timer: NodeJS.Timeout | undefined
   watcher = chokidar.watch(root, {
     ignoreInitial: true,
-    ignored: (p) => /(^|[/\\])(node_modules|\.git)([/\\]|$)|\.tmp$/.test(p),
+    ignored: (p) => /(^|[/\\])(node_modules|\.git)([/\\]|$)|\.tmp$/.test(p) || SYNC_INTERNAL.test(p),
   })
-  watcher.on('all', () => {
+  watcher.on('all', (_event, file) => {
+    if (RESOLUTIONS.test(file)) {
+      // An agent decided a conflict: show it and upload the result.
+      cloud.runner.publish(root)
+      cloud.runner.schedule(root, 500)
+      return
+    }
     clearTimeout(timer)
     timer = setTimeout(() => broadcast('project:changed'), 80)
+    cloud.runner.schedule(root)
   })
+}
+
+cloud.runner.onPulled = (root) => {
+  // Undo entries captured before the pull would revert the other computer's changes.
+  if (current?.root === root) history = new ProjectHistory()
+  broadcast('project:changed')
+}
+
+/** Leaving a project uploads what changed in it first (waiting a few seconds at most). */
+async function leave() {
+  const root = current?.root
+  if (!root) return
+  cloud.runner.unwatch(root)
+  await cloud.runner.flush(root)
 }
 
 /** Runs a step that opening a project doesn't depend on; a failure is logged instead of blocking the project. */
@@ -89,34 +120,53 @@ function openProject(root: string) {
   // Read everything that can reject the project before switching to it, so a broken project leaves the open one alone.
   const project = new Project(root)
   const config = project.config()
+  if (current && current.root !== project.root) void leave()
   current = project
   history = new ProjectHistory()
   optional('Writing agent files', () => writeAgentFiles(project.root, mcpLaunch()))
   optional('Updating the recent projects list', () => pushRecent(project.root))
   optional('Watching the project folder', () => watch(project.root))
+  // Get what changed on the other computer right away.
+  cloud.runner.watch(project.root)
+  cloud.runner.schedule(project.root, 0)
   return { root: project.root, config }
 }
 
 /** A project that failed to open on launch; the start screen shows it with a report for the agent. */
 let startupProblem: CrashReport | null = null
 
-/** Opens the project given on the command line, or the last one, without letting a broken project stop the app from starting. */
+/** Opens the project given on the command line without letting a broken project stop the app from starting. */
 export function openOnLaunch(root: string) {
   try {
     openProject(root)
   } catch (error) {
     logError(`Opening ${root} on launch`, error)
-    startupProblem = report('Opening the last project on launch', error, root)
+    startupProblem = report('Opening a project on launch', error, root)
   }
 }
 
-/** One recent entry; a project whose config can't be read still lists (by folder name) so it can be opened, inspected or removed. */
-function recentEntry(root: string): { root: string; config: ProjectConfig; error?: string } {
+export type RecentEntry = {
+  root: string
+  config: ProjectConfig
+  /** Why the project can't be opened as it is (its settings can't be read). */
+  error?: string
+  /** The folder is gone (moved, renamed or deleted). */
+  missing?: boolean
+  /** The cloud project this folder syncs with. */
+  cloudId?: string
+}
+
+/** One recent entry; a project whose folder is gone or whose config can't be read still lists so it can be found, inspected or removed. */
+function recentEntry(root: string): RecentEntry {
+  const fallback = { name: path.basename(root), kind: 'mixed' } as ProjectConfig
+  if (!fs.existsSync(root)) return { root, config: fallback, missing: true, error: 'Folder not found' }
+  if (!Project.isProject(root)) return { root, config: fallback, missing: true, error: 'No Maquest project in this folder anymore' }
+  const cloudId = cloud.linkedId(root)
   try {
-    return { root, config: new Project(root).config() }
+    return { root, config: new Project(root).config(), cloudId }
   } catch (error) {
     logError(`Reading the recent project ${root}`, error)
-    return { root, config: { name: path.basename(root), kind: 'mixed' } as ProjectConfig, error: error instanceof Error ? error.message : String(error) }
+    return { root, config: fallback, cloudId, error: error instanceof Error ? error.message : String(error) }
   }
 }
 
@@ -141,46 +191,52 @@ export const handlers = {
     return report(where, error, current?.root)
   },
   current: () => (current ? { root: current.root, config: current.config() } : null),
-  open: (root: string) => openProject(root),
-  close: () => {
+  open: (root: string) => {
+    if (!fs.existsSync(root)) throw new Error(`The folder is no longer there: ${root}. Locate it or remove it from the list.`)
+    return openProject(root)
+  },
+  close: async () => {
+    await leave()
     void watcher?.close()
     current = null
     history = new ProjectHistory()
   },
-  /** Whether the project folder is inside a git work tree; gates the sync button. */
-  isGitRepo: () => isGitRepo(p().root),
-  /** Pulls remote commits into the project's git repo when that is conflict-free; see gitSync.ts. */
-  syncFromRemote: async () => {
-    const root = p().root
-    const result = await syncFromRemote(root)
-    // Undo entries captured before the pull would revert remote changes.
-    if (result.status === 'updated' && current?.root === root) history = new ProjectHistory()
-    return result
-  },
   /** Removes only the recent entry; project files are left untouched. */
-  removeRecent: (root: string) => {
-    fs.writeFileSync(
-      recentFile(),
-      JSON.stringify(
-        readRecent().filter((p) => p !== root),
-        null,
-        2,
-      ),
-    )
+  removeRecent: (root: string) => writeRecent(readRecent().filter((p) => p !== root)),
+  /** Points a missing recent entry at the folder it moved to (chosen in a folder picker), then opens it. */
+  locateProject: async (old: string) => {
+    const r = await dialog.showOpenDialog({ title: `Locate “${path.basename(old)}”`, properties: ['openDirectory'] })
+    const dir = r.filePaths[0]
+    if (r.canceled || !dir) return null
+    if (!Project.isProject(dir)) throw new Error(`That folder isn’t a Maquest project (no maquest.json): ${dir}`)
+    writeRecent(readRecent().map((p) => (p === old ? dir : p)))
+    return openProject(dir)
   },
+
+  // ---- cloud sync ----
+  account: () => cloud.account(),
+  signIn: () => cloud.signIn(),
+  cancelSignIn: () => cloud.stopSignIn(),
+  signOut: () => cloud.signOut(),
+  cloudProjects: () => cloud.cloudProjects(),
+  /** Downloads a cloud project to Documents/Maquest and opens it. */
+  downloadProject: async (id: string, name: string) => openProject(await cloud.download(id, name)),
+  /** Starts syncing a project folder (the open one when no root is given). */
+  uploadProject: (root?: string) => cloud.upload(root ?? p().root),
+  /** Deletes a project's cloud copy; folders on this computer stay. */
+  removeFromCloud: (target: { root?: string; id?: string }) => cloud.removeFromCloud(target),
+  stopSyncing: (root?: string) => cloud.stopSyncing(root ?? p().root),
+  syncStatus: () => cloud.runner.status(p().root),
+  /** Syncs the open project now; rejects with what went wrong. */
+  syncNow: () => cloud.runner.run(p().root),
+  conflicts: () => cloud.conflictDetails(p().root),
+  resolveConflict: (rel: string, keep: Keep) => cloud.resolve(p().root, rel, keep),
   /** Moves a project folder to the OS trash (recoverable) and drops it from the recent list. */
   trash: async (root: string) => {
     if (!Project.isProject(root)) throw new Error(`Not a Maquest project: ${root}`)
-    if (current?.root === path.resolve(root)) handlers.close()
+    if (current?.root === path.resolve(root)) await handlers.close()
     await shell.trashItem(root)
-    fs.writeFileSync(
-      recentFile(),
-      JSON.stringify(
-        readRecent().filter((p) => p !== root),
-        null,
-        2,
-      ),
-    )
+    writeRecent(readRecent().filter((p) => p !== root))
   },
   /** Folder picker; initializes the folder as a project if needed. */
   pickFolder: async (create?: { name: string; kind: ProjectKind }) => {
@@ -464,3 +520,6 @@ export type Handlers = typeof handlers
 export function mediaPath(rel: string) {
   return p().resolve(rel)
 }
+
+/** Before the window closes: upload what changed in the open project (waiting a few seconds at most). */
+export const syncBeforeClose = () => leave()

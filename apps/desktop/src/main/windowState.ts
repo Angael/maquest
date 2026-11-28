@@ -49,14 +49,23 @@ const ready = new Map<number, () => void>()
 ipcMain.on('app:close-ready', (event) => ready.get(event.sender.id)?.())
 
 /**
- * Asks the renderer to save pending edits before the window closes (or the app quits), then closes for real. A renderer
- * that is gone or does not answer within `timeout` doesn't keep the window open.
+ * Asks the renderer to save pending edits before the window closes (or the app quits), runs `after` (e.g. a final
+ * sync, which bounds its own wait), then closes for real. A renderer that is gone or does not answer within `timeout`
+ * doesn't keep the window open.
  */
-export function saveBeforeClose(win: BrowserWindow, timeout = 3000) {
+export function saveBeforeClose(win: BrowserWindow, after: () => Promise<void> = () => Promise.resolve(), timeout = 3000) {
   const contents = win.webContents
   let allowed = false
   let asked = false
+  let saved = false
   const finish = () => {
+    if (saved) return
+    saved = true
+    void after()
+      .catch(() => {})
+      .finally(close)
+  }
+  const close = () => {
     if (allowed) return
     allowed = true
     ready.delete(contents.id)
