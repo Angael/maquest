@@ -67,7 +67,7 @@ test('deleting with replaceWith hands over links and edges; without it links are
   )
 })
 
-test('agent files are only rewritten when they change and are git-ignored', () => {
+test('agent files are only rewritten when they change, and no git config is written', () => {
   const p = tmp()
   const mcp = { command: 'node', args: ['mcp.js'] }
   writeAgentFiles(p.root, mcp)
@@ -75,6 +75,6 @@ test('agent files are only rewritten when they change and are git-ignored', () =
   fs.utimesSync(file, new Date(0), new Date(0))
   writeAgentFiles(p.root, mcp)
   assert.equal(fs.statSync(file).mtimeMs, 0)
-  const ignore = fs.readFileSync(path.join(p.root, '.gitignore'), 'utf8').split('\n')
-  assert.deepEqual(ignore.filter(Boolean), ['.mcp.json', '.cursor/', '.codex/', 'guidelines/usage.json'])
+  assert.ok(!fs.existsSync(path.join(p.root, '.gitignore')))
+  assert.doesNotMatch(fs.readFileSync(path.join(p.root, 'AGENTS.md'), 'utf8'), /git init|commit/i)
 })

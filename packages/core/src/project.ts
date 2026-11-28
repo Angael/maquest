@@ -1510,7 +1510,7 @@ This folder is a Maquest writing project (stories, chapters, scenes, entities, b
 - Use the **maquest** MCP server tools to read and edit this project. Don't hand-edit files unless the tools can't do it.
 - Start with the \`overview\` tool, then read the writing guidelines (\`guidelines\` tool) before making creative changes.
 - Be proactive: when the author shares ideas, add them to the project immediately (scenes, entities, links, backlog) and report what changed.
-- **You own git.** If the folder isn't a git repository yet, run \`git init\`. Commit after each meaningful change with a short, descriptive message (what changed in the story, not which files). Don't ask before committing; never rewrite or discard history the author made.
+- Maquest syncs this project between the author's computers itself; don't set up git or any other sync. When tool results report sync conflicts (files changed on both computers), resolve them with the \`sync\` tool: merge both versions yourself, tell the author what you combined, and ask only when the two versions truly contradict each other.
 - The author may edit or override guidelines in \`guidelines/\`. Follow project overrides over defaults.
 - Keep structured data (numbers, ratings, lists) in \`fields\`, one topic per \`# Heading\` tab, and shared reference text in library nodes; \`overview\` lists each type's fields and tabs. When the author settles what a type's sheet holds, define it on the type (\`project\` tool: \`types.<id>.fields\` and \`tabs\`).
 - After a round of changes, run \`overview({ checks: true })\` and fix what you caused. Tell the author what "Maquest detected", never "the linter".
@@ -1519,6 +1519,19 @@ This folder is a Maquest writing project (stories, chapters, scenes, entities, b
 
 /** Earlier generated versions, replaced automatically when unedited. */
 const LEGACY_AGENT_DOCS = new Set([
+  `# Maquest project
+
+This folder is a Maquest writing project (stories, chapters, scenes, entities, backlog, node graph).
+
+- Use the **maquest** MCP server tools to read and edit this project. Don't hand-edit files unless the tools can't do it.
+- Start with the \`overview\` tool, then read the writing guidelines (\`guidelines\` tool) before making creative changes.
+- Be proactive: when the author shares ideas, add them to the project immediately (scenes, entities, links, backlog) and report what changed.
+- **You own git.** If the folder isn't a git repository yet, run \`git init\`. Commit after each meaningful change with a short, descriptive message (what changed in the story, not which files). Don't ask before committing; never rewrite or discard history the author made.
+- The author may edit or override guidelines in \`guidelines/\`. Follow project overrides over defaults.
+- Keep structured data (numbers, ratings, lists) in \`fields\`, one topic per \`# Heading\` tab, and shared reference text in library nodes; \`overview\` lists each type's fields and tabs. When the author settles what a type's sheet holds, define it on the type (\`project\` tool: \`types.<id>.fields\` and \`tabs\`).
+- After a round of changes, run \`overview({ checks: true })\` and fix what you caused. Tell the author what "Maquest detected", never "the linter".
+- The checks are yours to tune (\`project\` tool): levels and scope of built-in rules (\`checks\`), and project rules (\`customChecks\`) that require fields, tags, tabs or text, forbid text, allow only certain \`##\` headings or cap words, optionally inside one tab. When the author settles a format rule, add a check for it, not only a guideline.
+`,
   `# Maquest project
 
 This folder is a Maquest writing project (stories, chapters, scenes, entities, backlog, node graph).
@@ -1565,7 +1578,7 @@ This folder is a Maquest writing project (stories, chapters, scenes, entities, b
 `,
 ])
 
-/** Rewriting unchanged files would show up as noise in the project's git history. */
+/** Rewriting unchanged files would wake file watchers and sync for nothing. */
 function write(file: string, content: string) {
   if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== content) writeAtomic(file, content)
 }
@@ -1588,12 +1601,4 @@ export function writeAgentFiles(root: string, mcp: McpLaunch) {
   const agents = path.join(root, 'AGENTS.md')
   if (!fs.existsSync(agents) || LEGACY_AGENT_DOCS.has(fs.readFileSync(agents, 'utf8'))) write(agents, AGENT_DOC)
   if (!fs.existsSync(path.join(root, 'CLAUDE.md'))) write(path.join(root, 'CLAUDE.md'), '@AGENTS.md\n')
-  const ignore = path.join(root, '.gitignore')
-  const current = fs.existsSync(ignore) ? fs.readFileSync(ignore, 'utf8') : ''
-  const lines = new Set(current.split(/\r?\n/).map((l) => l.trim()))
-  const missing = GIT_IGNORED.filter((l) => !lines.has(l))
-  if (missing.length) write(ignore, `${current}${current && !current.endsWith('\n') ? '\n' : ''}${missing.join('\n')}\n`)
 }
-
-/** Machine-specific agent config and usage counters that don't belong in a project's history. */
-const GIT_IGNORED = ['.mcp.json', '.cursor/', '.codex/', `${GUIDELINES_DIR}/${GUIDELINE_USAGE_FILE}`]
