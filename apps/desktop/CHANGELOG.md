@@ -1,5 +1,16 @@
 # @maquest/desktop
 
+## 0.18.0
+
+### Minor Changes
+
+- 9c57ead: Sync projects between your computers through Maquest's own cloud service instead of git. Sign in with Google on the start screen, upload a project once, and download it on another computer from the "In the cloud" list. Changes sync when a project opens, a few seconds after edits, and when it closes. Edits on both computers merge on their own. When the same passage changed on both, Maquest asks which version to keep, or your agent can combine them with the new `sync` tool. Projects up to 200 MB sync.
+
+  The start screen no longer reopens the last project. It lists every project it remembers and marks the ones whose folder was moved or deleted, with Locate… and Remove. Git pull/push is gone, and agents are no longer told to use git.
+
+- ee2a4ae: Canvases and maps now navigate like Figma: scrolling or a two-finger touchpad swipe pans, and pinching or Ctrl+scroll zooms. Dragging with the right mouse button pans too, while a right click in place still opens the menu.
+- 3f37691: Export a project as a .zip and import it again, from the project menu, the command palette or the start screen. Archives leave out git history and machine-specific agent config, so they are safe to send or move to another computer.
+
 ## 0.17.1
 
 ### Patch Changes
