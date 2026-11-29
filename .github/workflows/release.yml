@@ -52,6 +52,11 @@ jobs:
           node-version: 24
           cache: pnpm
       - if: steps.version.outputs.release == 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: services/sync/go.mod
+          cache-dependency-path: services/sync/go.sum
+      - if: steps.version.outputs.release == 'true'
         run: pnpm install --frozen-lockfile
       - name: Install desktop test dependencies
         if: steps.version.outputs.release == 'true'

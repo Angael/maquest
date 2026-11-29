@@ -38,6 +38,8 @@ let temporary = ''
 test.beforeAll(async () => {
   const go = goBinary()
   test.skip(!go, 'Go is needed to run the sync service')
+  // A cold build can download the Go toolchain and modules first.
+  test.setTimeout(300_000)
   temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'maquest-e2e-sync-'))
   const binary = path.join(temporary, 'maquest-sync')
   execFileSync(go!, ['build', '-o', binary, '.'], { cwd: path.resolve('services/sync'), stdio: 'inherit', env: { ...process.env, CGO_ENABLED: '0' } })
