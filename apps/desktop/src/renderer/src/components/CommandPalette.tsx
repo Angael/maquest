@@ -14,7 +14,7 @@ import {
   FolderInput,
   FolderOpen,
   FolderSearch,
-  GitBranch,
+  RefreshCw,
   History,
   Keyboard,
   LayoutDashboard,
@@ -33,7 +33,7 @@ import {
 } from 'lucide-react'
 import { ALLOWED_PARENTS, refsOf, type StoryNode } from '@maquest/core/schema'
 import { api } from '../lib/api'
-import { queryClient, useBoard, useCurrent, useGraph, useGuidelines, useNodes } from '../lib/queries'
+import { queryClient, useBoard, useGraph, useGuidelines, useNodes } from '../lib/queries'
 import { useUI } from '../lib/store'
 import { useTypes } from '../lib/styles'
 import { findSnippet, normalize, rankScored, type Snippet } from '../lib/search'
@@ -47,7 +47,8 @@ import { setUsageStats, usageStatsEnabled } from '../lib/analytics'
 import { MOD } from '../lib/shortcuts'
 import { Kbd, Shortcut } from './ui'
 import { openNodeTab, preventMiddleDown } from '../lib/nodeLink'
-import { syncProject } from './SyncToast'
+import { openConflicts, syncNow } from './Sync'
+import { useSyncStatus } from '../lib/sync'
 import { VIEWS } from './TopBar'
 import { FIT_VIEW } from './canvas/shared'
 
@@ -371,9 +372,7 @@ function useCommands(): PaletteCommand[] {
   const flow = useReactFlow()
   const leave = useLeaveProject()
   const create = useCreateFromPalette()
-  const { data: current } = useCurrent()
-  const root = current?.root
-  const { data: isRepo } = useQuery({ queryKey: ['app', 'isGitRepo', root], queryFn: () => api.isGitRepo(), enabled: !!root })
+  const sync = useSyncStatus()
   const { data: nodes } = useNodes()
   // The same setting as the native text menu's "Check spelling while typing".
   const { data: spellcheck = true, refetch: refetchSpellcheck } = useQuery({ queryKey: ['app', 'spellcheck'], queryFn: () => api.spellcheck() })
@@ -490,8 +489,17 @@ function useCommands(): PaletteCommand[] {
       run: () => void importProject(leave),
     },
     { id: 'open', label: 'Open folder…', icon: FolderOpen, shortcut: `${MOD}+O`, keywords: ['project'], run: () => void leave(() => api.pickFolder()) },
-    ...(isRepo
-      ? [{ id: 'sync', label: 'Sync with git remote', icon: GitBranch, keywords: ['pull', 'push'], run: () => void syncProject({ manual: true }) }]
+    ...(sync?.linked ? [{ id: 'sync', label: 'Sync now', icon: RefreshCw, keywords: ['cloud', 'upload', 'download'], run: () => void syncNow() }] : []),
+    ...(sync?.conflicts.length
+      ? [
+          {
+            id: 'sync-conflicts',
+            label: 'Review files changed on both computers…',
+            icon: RefreshCw,
+            keywords: ['sync', 'conflict', 'cloud'],
+            run: openConflicts,
+          },
+        ]
       : []),
     { id: 'close', label: 'Close project', icon: LogOut, run: () => void leave() },
   ]

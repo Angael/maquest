@@ -18,7 +18,14 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/sync/go.mod
+          cache-dependency-path: services/sync/go.sum
       - run: pnpm install --frozen-lockfile
+      - name: Sync service tests
+        working-directory: services/sync
+        run: test -z "$(gofmt -l .)" && go vet ./... && go test ./...
       - name: Install desktop test dependencies
         run: sudo apt-get update && sudo apt-get install -y xvfb libgtk-3-0 libnss3 libasound2t64
       - run: pnpm check

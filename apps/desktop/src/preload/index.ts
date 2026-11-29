@@ -23,6 +23,18 @@ const bridge = {
     ipcRenderer.on('update:status', listener)
     return () => void ipcRenderer.removeListener('update:status', listener)
   },
+  /** Cloud sync status of the open project (see main/cloud.ts SyncStatus). */
+  onSyncStatus: (cb: (status: unknown) => void) => {
+    const listener = (_e: unknown, status: unknown) => cb(status)
+    ipcRenderer.on('sync:status', listener)
+    return () => void ipcRenderer.removeListener('sync:status', listener)
+  },
+  /** Signed in or out of the sync service. */
+  onAccountChanged: (cb: () => void) => {
+    const listener = () => cb()
+    ipcRenderer.on('account:changed', listener)
+    return () => void ipcRenderer.removeListener('account:changed', listener)
+  },
   platform: process.platform,
   appInfo: ipcRenderer.sendSync('app:info') as { version: string; packaged: boolean },
   window: (action: 'minimize' | 'toggleMaximize' | 'close' | 'isMaximized') => ipcRenderer.invoke('window', action) as Promise<boolean>,

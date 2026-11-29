@@ -15,7 +15,7 @@ import { MapList } from './components/map/MapList'
 import { InspectorPanel } from './components/InspectorPanel'
 import { CommandPalette } from './components/CommandPalette'
 import { UpdateToast } from './components/UpdateToast'
-import { SyncToast } from './components/SyncToast'
+import { ConflictDialog, SyncNotices } from './components/Sync'
 import { Toaster } from 'sonner'
 import { ImageViewer, openImage } from './components/Lightbox'
 import { ContextMenuHost } from './components/ContextMenu'
@@ -85,7 +85,8 @@ function Main() {
     <ErrorBoundary key={current.root} where="Showing the project" onClose={() => api.close()}>
       <ReactFlowProvider>
         <WindowTitle project={current.config.name} />
-        <SyncToast root={current.root} />
+        <SyncNotices key={`notices:${current.root}`} />
+        <ConflictDialog />
         <ImageViewer />
         <ShortcutsDialog />
         <ContextMenuHost />

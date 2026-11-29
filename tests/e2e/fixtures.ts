@@ -37,7 +37,7 @@ export const test = base.extend<{
       })
       const page = await electron.firstWindow()
       await page.context().tracing.start({ screenshots: true, snapshots: true })
-      // Any card: tests that rename nodes before launch (git sync) may never show the fixture titles. The first launch on a cold CI runner is slow.
+      // Any card: tests that rename nodes before launch may never show the fixture titles. The first launch on a cold CI runner is slow.
       await expect(page.locator('.react-flow__node').first()).toBeVisible({ timeout: 30_000 })
       await use({ page, project, ids, electron, temporary })
       if (testInfo.status !== testInfo.expectedStatus) {

@@ -58,6 +58,11 @@ import {
   isRequired,
   type FieldDef,
   type TypeInfo,
+  conflictView,
+  keepChoices,
+  openConflicts,
+  readSyncState,
+  resolveConflict,
 } from '@maquest/core'
 import { MapDefaults, MapOp, OBJECT_KINDS, TEXTURES, mapSummary, mapSvg } from '@maquest/core/map'
 
@@ -101,6 +106,45 @@ function liveNotesNotice(): { notice: string; notes?: string } {
   }
 }
 
+/** The last sync pull this agent was told about, and the conflicts it last saw; undefined until the first tool call. */
+let seenPull: string | undefined
+let seenConflicts: string | undefined
+
+const CONFLICT_HOWTO =
+  "For each file, call sync({ action: 'conflict', path }) to see both versions, merge them yourself (keep what both sides added), then sync({ action: 'resolve', path, content }) with the merged file, or keep: mine|theirs|both. Ask the author only where the two versions truly contradict each other. Tell the author what you combined."
+
+/** Notices about cloud sync: files another computer changed, and new or changed conflicts. Marked seen as it goes out. */
+function syncNotice(): string {
+  let root: string
+  try {
+    root = project().root
+  } catch {
+    return ''
+  }
+  const state = readSyncState(root)
+  if (!state) return ''
+  const out: string[] = []
+  const pull = state.lastPull?.at ?? ''
+  if (seenPull === undefined) seenPull = pull
+  else if (pull !== seenPull && state.lastPull) {
+    seenPull = pull
+    const paths = state.lastPull.paths
+    out.push(
+      `Synced from the author's other computer: ${paths.length} file${paths.length === 1 ? '' : 's'} changed (${paths.slice(0, 20).join(', ')}${paths.length > 20 ? ', …' : ''}). Re-read anything you were working on before changing it.`,
+    )
+  }
+  const conflicts = openConflicts(root)
+  const key = conflicts.map((c) => `${c.path}:${c.remote}`).join('|')
+  if (key !== seenConflicts) {
+    seenConflicts = key
+    if (conflicts.length)
+      out.push(
+        `SYNC CONFLICTS: ${conflicts.length} file${conflicts.length === 1 ? ' was' : 's were'} changed on both of the author's computers and didn't merge on their own: ${conflicts.map((c) => `${c.path}${c.kind === 'binary' ? ' (binary)' : ''}`).join(', ')}. ${CONFLICT_HOWTO}`,
+      )
+  }
+  return out.length ? `${out.join('\n')}\n\n` : ''
+}
+
 /** Wraps a handler so errors come back to the agent as readable tool errors. */
 function safe<A>(fn: (a: A) => string | Promise<string>) {
   return async (a: A) => {
@@ -109,7 +153,7 @@ function safe<A>(fn: (a: A) => string | Promise<string>) {
       const { notice, notes } = liveNotesNotice()
       // Marked seen only here, as the notice goes out together with the result.
       if (notes !== undefined) seenLiveNotes = notes
-      return text(notice + out)
+      return text(notice + syncNotice() + out)
     } catch (e) {
       return { ...text(`Error: ${(e as Error).message}`), isError: true }
     }
@@ -396,6 +440,7 @@ Connection labels are short names for the relationship (max ${EDGE_LABEL_MAX} ch
 Boards are separate canvases (e.g. one per arc or investigation); each shows only the nodes placed on it.
 Edits apply immediately to markdown files on disk, and the Maquest app updates live.
 Maquest checks the project for problems (broken links, nodes on no board, empty groups, missing or malformed fields, copied card text, overlong documents…), configured per project. The checks are yours to tune with the project tool: set levels and scope of built-in rules (checks) and add project rules (customChecks: required fields, tags, tabs or text, forbidden text, allowed headings, word limits, optionally inside one tab). When the author settles a format rule, add a check for it instead of only writing it into a guideline. Write results list problems with the nodes you touched; after a round of changes run overview({ checks: true }) and fix what you caused. When telling the author, say "Maquest detected …" (never "the linter").
+Maquest syncs the project between the author's computers itself; never set up git or another sync. When a tool result reports SYNC CONFLICTS, resolve them with the sync tool before other work, and re-read files reported as synced from the other computer before editing them.
 The author keeps quick live notes in the app during sessions. When they change, tool results start with an IMPORTANT live-notes notice: treat it as top priority. Notes in the overview are still pending: check whether the project already reflects them, clear them with delete({ liveNotes: true }) if so, otherwise act on them or bring them up with the author.`,
   },
 )
@@ -945,6 +990,52 @@ server.registerTool(
     if (action === 'list') return p.listMedia().join('\n') || 'No media.'
     if (!src) throw new Error('import requires path')
     return `imported ${p.importMedia(src, name)}`
+  }),
+)
+
+server.registerTool(
+  'sync',
+  {
+    title: 'Cloud sync',
+    description:
+      "The project's cloud sync between the author's computers (run by the Maquest app). status: whether the project is synced, when it last synced, and conflicts (files changed on both computers that didn't merge). conflict: one conflicting file with conflict markers (<<<<<<< this computer / ||||||| last synced / ======= / >>>>>>> other computer). resolve: decide a conflict with keep mine|theirs|both, or pass content (the whole merged file, markers removed) to write it and keep it. The app uploads the result on its next sync.",
+    inputSchema: {
+      action: z.enum(['status', 'conflict', 'resolve']).default('status'),
+      path: z.string().optional().describe('Project-relative path of a conflicting file'),
+      keep: z
+        .enum(['mine', 'theirs', 'both'])
+        .optional()
+        .describe("mine: this computer's file; theirs: the other computer's; both: markdown gets the other body appended, other files a copy next to it"),
+      content: z.string().optional().describe('The merged file (replaces the file and resolves the conflict)'),
+    },
+  },
+  safe(({ action, path: rel, keep, content }) => {
+    const root = project().root
+    const state = readSyncState(root)
+    if (!state) return 'This project is not synced to the cloud. The author can upload it from the Maquest start screen.'
+    const conflicts = openConflicts(root)
+    if (action === 'status') {
+      return [
+        `Synced to the cloud; last sync ${state.lastSyncAt ?? 'not yet'}.`,
+        conflicts.length
+          ? `Conflicts (${conflicts.length}):\n${conflicts.map((c) => `- ${c.path} (${c.kind}; keep: ${keepChoices(c.path).join('|')})`).join('\n')}\n${CONFLICT_HOWTO}`
+          : 'No conflicts.',
+      ].join('\n')
+    }
+    if (!rel) throw new Error(`${action} requires path`)
+    const c = conflicts.find((x) => x.path === rel)
+    if (!c) throw new Error(`No open conflict for ${rel}. Open conflicts: ${conflicts.map((x) => x.path).join(', ') || 'none'}`)
+    if (action === 'conflict') {
+      const view = conflictView(root, c)
+      if (view === null)
+        return `${rel} is a binary file changed on both computers; it can't be merged. Ask the author which to keep, then resolve with keep: mine|theirs|both.`
+      return `${rel}${c.base ? '' : ' (no last-synced copy: the whole file differs)'}; keep: ${keepChoices(rel).join('|')}\n${view}`
+    }
+    if (content === undefined && !keep) throw new Error('resolve requires keep or content')
+    if (content !== undefined && /^(<{7}|>{7}|={7}|\|{7})( |$)/m.test(content)) throw new Error('content still has conflict markers; remove them first')
+    const written = resolveConflict(root, rel, keep ?? 'mine', content)
+    const left = openConflicts(root).length
+    return `resolved ${rel}${written.length ? ` (wrote ${written.join(', ')})` : ''}; ${left ? `${left} conflict${left === 1 ? '' : 's'} left` : 'no conflicts left'}. The app uploads it on its next sync.`
   }),
 )
 

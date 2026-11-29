@@ -1,7 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { unzipSync, zipSync, type Zippable } from 'fflate'
-import { CONFIG_FILE, GUIDELINES_DIR, GUIDELINE_USAGE_FILE, Project } from './project'
+import { CONFIG_FILE, Project } from './project'
+import { isMachineLocal } from './sync/files'
 
 /**
  * Project archives: a whole project folder as one .zip, to back up, send or move to another machine.
@@ -9,9 +10,8 @@ import { CONFIG_FILE, GUIDELINES_DIR, GUIDELINE_USAGE_FILE, Project } from './pr
  * machine-specific agent config are left out: opening the imported project writes fresh agent config.
  */
 
-/** Paths (relative, `/`-separated) that never go into an archive. */
-const EXCLUDED = [/^\.git(\/|$)/, /(^|\/)node_modules(\/|$)/, /^\.mcp\.json$/, /^\.cursor(\/|$)/, /^\.codex(\/|$)/, /\.tmp$/, /(^|\/)\.DS_Store$/]
-const excluded = (rel: string) => rel === `${GUIDELINES_DIR}/${GUIDELINE_USAGE_FILE}` || EXCLUDED.some((re) => re.test(rel))
+/** Machine-local paths (git, agent config, sync bookkeeping) never go into an archive. */
+const excluded = isMachineLocal
 
 /** Already-compressed media isn't worth deflating again. */
 const STORED = /\.(png|jpe?g|webp|gif|avif|mp4|webm|mov|m4v|ogv|mp3|ogg|m4a|zip|gz|pdf)$/i

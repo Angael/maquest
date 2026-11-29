@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, ipcMain, nativeTheme, net, protocol, session } from 'electron'
 import { installCrashHandlers, logError, showCrash, watchRenderer } from './crash'
 import { Project } from '@maquest/core'
-import { handlers, mediaPath, openOnLaunch } from './handlers'
+import { handlers, mediaPath, openOnLaunch, syncBeforeClose } from './handlers'
 import { setupUpdates } from './updater'
 import { externalLinks, loadRenderer } from './windows'
 import { rememberWindowState, saveBeforeClose, savedWindowState } from './windowState'
@@ -45,7 +45,7 @@ function createWindow() {
   if (saved.maximized) win.maximize()
   externalLinks(win)
   rememberWindowState(win)
-  saveBeforeClose(win)
+  saveBeforeClose(win, syncBeforeClose)
   attachContextMenu(win)
   const sendMaximized = () => win.webContents.send('window:maximized', win.isMaximized())
   win.on('maximize', sendMaximized)
@@ -97,13 +97,11 @@ async function start() {
     return fn(...args)
   })
 
-  // `maquest <project-folder>` opens it directly; otherwise reopen the last used project.
+  // `maquest <project-folder>` opens it directly; otherwise the start screen asks which project to open.
   // A project that fails to open must not keep the window from showing: the start screen reports it instead.
-  step('Choosing the project to open', () => {
+  step('Opening the project given on the command line', () => {
     const arg = process.argv.slice(app.isPackaged ? 1 : 2).find((a) => !a.startsWith('-') && Project.isProject(a))
-    const last = handlers.recent()[0]?.root
     if (arg) openOnLaunch(path.resolve(arg))
-    else if (last) openOnLaunch(last)
   })
 
   // Updates first: a broken release must still be able to update itself to the fix.
