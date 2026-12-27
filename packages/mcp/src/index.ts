@@ -1048,11 +1048,12 @@ server.registerTool(
     description: `Battle maps / floor plans of map nodes (create one with write type=map). The document is maps/<id>.map.json; the app shows edits live.
 Coordinates and lengths are grid cells: (0,0) is the top-left corner, cell (c,r) spans c..c+1, cell centers are at .5. x/y is an object's center (rect, ellipse, image, door, label, light) or the origin its path points are relative to. rotation in degrees, clockwise.
 Object kinds (${OBJECT_KINDS.join(', ')}):
-- room { shape, op: add|subtract|separate, light?: light|dim|dark, name? }: all visible rooms merge/cut in order into one floor whose outline becomes walls; separate keeps its own walls inside other rooms (room in a room); light overrides the map's ambient inside (lit tavern at night, dark cellar); on outdoor maps the merged region is solid wall instead of floor. Use a label for visible text.
+- room { shape, op: add|subtract|separate, name? }: all visible rooms merge/cut in order into one floor whose outline becomes walls; separate keeps its own walls inside other rooms (room in a room); on outdoor maps the merged region is solid wall instead of floor. Use a label for visible text.
 - area { shape, op, fill }: painted terrain; subtract erases paint below it.
-- wall { shape, width?, color?, texture? (material: wood, stone, brick, rock…), fill? (closed walls only: a solid top seen from outside, e.g. a roof with texture shingles or thatch, a cliff with rock) }: free-standing wall, blocks sight. path { shape, stroke {color,width,dash?}, fill? }: roads, rivers, decoration.
-- door { width (default 1), variant door|double|window|secret, open }: put it on a wall, rotation along the wall (0 = horizontal wall, 90 = vertical).
-- image { src: media path, w, h, opacity? }, label { text, size, color }, light { bright, dim, color } (radii in cells).
+- wall { shape, width?, color?, texture? (material: wood, stone, brick, rock…), fill? (closed walls only: a solid top seen from outside, e.g. a roof with texture shingles or thatch), solid? (closed walls only: hatched inside like all rock, for pillars and boulders) }: free-standing wall, blocks sight. path { shape, stroke {color,width,dash?}, fill? }: roads, rivers, decoration.
+- door { width (default 1), variant door|double|window|secret, open, transparent? (glass or bars: sight and light pass while closed), broken? }: put it on a wall, rotation along the wall (0 = horizontal wall, 90 = vertical).
+- image { src: media path, w, h, opacity? }, label { text, size, color }, light { radius (cells), level (0-100 %), color }: a source, it also bounces around corners.
+- zone { shape, level (0-100 %) }: base light inside a shape instead of the map's ambient (lit tavern at night, dark cellar at noon). Lights and zones show once op light turns the simulation on.
 Shapes: { type: rect, w, h, radius? } | { type: ellipse, rx, ry } | { type: path, points: [{ x, y, in?, out? }], closed } (in/out = bezier handles relative to the point).
 Fill: { color?: #rrggbb, texture?: ${TEXTURES.join('|')} or a media path, scale? (cells per tile), opacity? }.
 Layers: objects and tokens list layer ids (empty = always shown). Layers with the same group are exclusive: op show swaps them (e.g. "before" / "after" the battle).
@@ -1066,7 +1067,7 @@ Actions: read (summary; full=true lists every object), edit (ops in order, all o
         .array(MapOp)
         .optional()
         .describe(
-          'edit: add {object}, update {id, set}, remove {ids}, order {id, to front|back|forward|backward}, layer {id?, name?, visible?, group?, objects?, removeObjects?}, show {layer}, token {id?, set}, grid {set: cols, rows, size (px per cell in exports), unit {amount, name}, diagonal equal|alternate|euclid, show}, style {set: background, floor, wall {color, width, texture}}, fog {enabled?, ambient light|dim|dark?, reset?}, bake {ids, mode union|subtract|intersect|exclude} (merge shapes into the first), join {ids} (two open paths into one, or close one)',
+          'edit: add {object}, update {id, set}, remove {ids}, order {id, to front|back|forward|backward}, layer {id?, name?, visible?, group?, objects?, removeObjects?}, show {layer}, token {id?, set}, grid {set: cols, rows, size (px per cell in exports), unit {amount, name}, diagonal equal|alternate|euclid, show}, style {set: background, floor, wall {color, width, texture}}, light {enabled?, ambient? 0-100 % (0 dark, 100 daylight)}, fog {enabled?, reset?}, bake {ids, mode union|subtract|intersect|exclude} (merge shapes into the first), join {ids} (two open paths into one, or close one)',
         ),
       path: z.string().optional().describe('export: output file (absolute or project-relative; default media/<id>.svg)'),
       fog: z.boolean().optional().describe('export: draw the fog of war as players see it'),
@@ -1130,7 +1131,7 @@ Example: {"character": {"fields": [{"key": "hp", "label": "HP", "widget": "meter
       maps: MapDefaults.nullable()
         .optional()
         .describe(
-          'Defaults for new maps (null clears): { grid?: { cols, rows, size, unit {amount, name}, diagonal equal|alternate|euclid, show, color, opacity }, style?: { background, floor, wall {color, width, texture} }, fog?: { enabled, ambient } }. Set the system\'s units and diagonal rule once, e.g. { grid: { unit: { amount: 5, name: "ft" }, diagonal: "equal" } }.',
+          'Defaults for new maps (null clears): { grid?: { cols, rows, size, unit {amount, name}, diagonal equal|alternate|euclid, show, color, opacity }, style?: { background, floor, wall {color, width, texture} }, light?: { enabled, ambient 0-100 }, fog?: { enabled } }. Set the system\'s units and diagonal rule once, e.g. { grid: { unit: { amount: 5, name: "ft" }, diagonal: "equal" } }.',
         ),
       customChecks: z
         .array(z.unknown())
