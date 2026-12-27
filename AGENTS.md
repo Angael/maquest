@@ -38,3 +38,7 @@ Workflow:
 - Automatically add changesets (`pnpm changeset`) for releasable changes, choosing the appropriate version bump and writing the release notes yourself. Workflow-only and documentation-only changes do not need a changeset.
 - Keep development delivery separate from release publication. Changes merged to `main` accumulate in an automated Version Packages PR. Do not merge that PR merely because a commit was pushed.
 - Agents also manage Version Packages PRs and releases: decide when a coherent set of changes is ready for a new version, review and merge the version PR, and verify publication and downloads. An explicit request to release should trigger this process immediately. Routine development pushes must not automatically create new versions. Do not require the user to run Git or changeset commands, manage PRs, or publish/retry releases.
+
+## PR visuals
+
+Any visible UI change, even one button, needs current screenshots (WebP) in the PR description, and a WebM or animated WebP for motion. Reference local files in the body and upload them with `gh pr edit <PR> --body-file body.md --attach shot.webp`. Don't commit PR media.
