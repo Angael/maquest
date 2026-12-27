@@ -71,22 +71,22 @@ const Base = {
 
 /** Painted terrain. `subtract` erases the paint of areas below it. */
 export const AreaObject = z.object({ ...Base, kind: z.literal('area'), shape: Shape, op: BoolOp.default('add'), fill: Fill.default({ color: '#6b8f4e' }) })
-export const LIGHT_LEVELS = ['light', 'dim', 'dark'] as const
-export const LightLevel = z.enum(LIGHT_LEVELS)
-export type LightLevel = z.infer<typeof LightLevel>
+/** Brightness in percent: 0 is pitch dark, 100 is broad daylight. */
+export const Level = z.number().min(0).max(100)
 
 export const ROOM_OPS = ['add', 'subtract', 'separate'] as const
 export const RoomOp = z.enum(ROOM_OPS)
 export type RoomOp = z.infer<typeof RoomOp>
 /**
  * Rooms merge (add) and cut (subtract) in order into one floor; its outline becomes walls. A `separate` room keeps its
- * own walls even inside another room (a room in a room, a tower in a courtyard). `light` overrides the map's ambient
- * light inside the room (a lit tavern on a dark night, a dark cellar at noon).
+ * own walls even inside another room (a room in a room, a tower in a courtyard). In the app they are only the
+ * space people draw: one drawing flows into the next and no single room can be picked.
  */
-export const RoomObject = z.object({ ...Base, kind: z.literal('room'), shape: Shape, op: RoomOp.default('add'), light: LightLevel.optional() })
+export const RoomObject = z.object({ ...Base, kind: z.literal('room'), shape: Shape, op: RoomOp.default('add') })
 /**
  * Free-standing wall line; blocks sight. `texture` is its material (wood, stone, brick, rock…), drawn along the line.
- * A closed wall may have a `fill`: a solid structure seen from outside, such as a roof, a cliff or a boulder.
+ * A closed wall may be `solid` (a pillar or rock, hatched like the rest of the walls) or have a `fill` (a structure
+ * seen from outside, such as a roof).
  */
 export const WallObject = z.object({
   ...Base,
@@ -95,18 +95,24 @@ export const WallObject = z.object({
   width: z.number().positive().optional(),
   color: Color.optional(),
   texture: z.string().optional(),
+  solid: z.boolean().optional(),
   fill: Fill.optional(),
 })
 /** Decorative stroke / shape (roads, rivers, brush strokes); never blocks sight. */
 export const PathObject = z.object({ ...Base, kind: z.literal('path'), shape: Shape, stroke: Stroke.optional(), fill: Fill.optional() })
 export const DOOR_VARIANTS = ['door', 'double', 'window', 'secret'] as const
-/** Opening in a wall, centered on x/y along `rotation`. Closed doors (not windows) block sight. */
+/**
+ * Opening in a wall, centered on x/y along `rotation`. A closed door blocks sight and light unless it is a window,
+ * `transparent` (glass, bars) or `broken` (nothing left to close).
+ */
 export const DoorObject = z.object({
   ...Base,
   kind: z.literal('door'),
   width: z.number().positive().default(1),
   variant: z.enum(DOOR_VARIANTS).default('door'),
   open: z.boolean().default(false),
+  transparent: z.boolean().optional(),
+  broken: z.boolean().optional(),
 })
 /** A media image; x/y is its center. */
 export const ImageObject = z.object({
@@ -124,19 +130,31 @@ export const LabelObject = z.object({
   size: z.number().positive().default(0.6),
   color: Color.default('#1f1a15'),
 })
-/** Light source: bright radius, then dim light up to `dim` (cells). */
+/** Light source: `level` percent at the source, fading to nothing at `radius` (cells). It bounces a little further. */
 export const LightObject = z.object({
   ...Base,
   kind: z.literal('light'),
-  bright: z.number().nonnegative().default(4),
-  dim: z.number().nonnegative().default(8),
+  radius: z.number().nonnegative().default(8),
+  level: Level.default(100),
   color: Color.default('#ffd27a'),
 })
+/** Base light level inside a shape instead of the map's ambient: a lit tavern at night, a dark cellar at noon. */
+export const ZoneObject = z.object({ ...Base, kind: z.literal('zone'), shape: Shape, level: Level.default(50) })
 
-export const MapObject = z.discriminatedUnion('kind', [AreaObject, RoomObject, WallObject, PathObject, DoorObject, ImageObject, LabelObject, LightObject])
+export const MapObject = z.discriminatedUnion('kind', [
+  AreaObject,
+  RoomObject,
+  WallObject,
+  PathObject,
+  DoorObject,
+  ImageObject,
+  LabelObject,
+  LightObject,
+  ZoneObject,
+])
 export type MapObject = z.infer<typeof MapObject>
 export type MapObjectKind = MapObject['kind']
-export const OBJECT_KINDS = ['area', 'room', 'wall', 'path', 'door', 'image', 'label', 'light'] as const satisfies readonly MapObjectKind[]
+export const OBJECT_KINDS = ['area', 'room', 'wall', 'path', 'door', 'image', 'label', 'light', 'zone'] as const satisfies readonly MapObjectKind[]
 export type ShapedObject = Extract<MapObject, { shape: Shape }>
 export const isShaped = (o: MapObject): o is ShapedObject => 'shape' in o
 
@@ -194,11 +212,12 @@ export const Grid = z.object({
 })
 export type Grid = z.infer<typeof Grid>
 
-export const AMBIENT = LIGHT_LEVELS
+/** Simulated light. Off: the whole map is evenly lit. `ambient` is the level where no light source or zone reaches. */
+export const Lighting = z.object({ enabled: z.boolean().default(false), ambient: Level.default(100) })
+export type Lighting = z.infer<typeof Lighting>
+
 export const Fog = z.object({
   enabled: z.boolean().default(false),
-  /** light: lit everywhere. dim: players see everywhere but it is darker away from lights. dark: players see only lit areas (or with darkvision). */
-  ambient: z.enum(AMBIENT).default('light'),
   /** Areas players have seen, as polygons ([polygon][ring][point] = [x, y]). */
   explored: z.array(z.array(z.array(z.tuple([z.number(), z.number()])))).default([]),
 })
@@ -214,7 +233,37 @@ export const MapStyle = z.object({
 })
 export type MapStyle = z.infer<typeof MapStyle>
 
-export const MapDoc = z.object({
+/** Maps before 0.19 had three light levels; what each became in percent. */
+const OLD_LEVELS: Record<string, number> = { light: 100, dim: 40, dark: 0 }
+type Raw = Record<string, unknown>
+const isRaw = (v: unknown): v is Raw => !!v && typeof v === 'object' && !Array.isArray(v)
+
+/** Lights used to have a bright and a dim radius. */
+export function upgradeObject(o: Raw): Raw {
+  if (o.kind !== 'light' || o.radius !== undefined || (o.bright === undefined && o.dim === undefined)) return o
+  const { bright, dim, ...rest } = o
+  return { ...rest, radius: Math.max(Number(bright ?? 0), Number(dim ?? 0)) }
+}
+
+/** Reads older files: ambient light lived in `fog`, and rooms carried their own light. */
+function upgradeMap(raw: unknown): unknown {
+  if (!isRaw(raw)) return raw
+  const next: Raw = { ...raw }
+  const ambient = isRaw(raw.fog) && typeof raw.fog.ambient === 'string' ? raw.fog.ambient : undefined
+  if (Array.isArray(raw.objects)) {
+    const zones = raw.objects.flatMap((o) => {
+      if (!isRaw(o) || o.kind !== 'room' || typeof o.light !== 'string' || o.op === 'subtract') return []
+      const { light, op: _op, kind: _kind, ...rest } = o
+      return [{ ...rest, id: `${String(o.id)}-light`, kind: 'zone', level: OLD_LEVELS[light as string] ?? 100 }]
+    })
+    next.objects = [...raw.objects.map((o) => (isRaw(o) ? upgradeObject(o) : o)), ...zones]
+    if (!raw.light && (ambient || zones.length))
+      next.light = { enabled: (!!ambient && ambient !== 'light') || zones.some((z) => z.level < 100), ambient: OLD_LEVELS[ambient ?? 'light'] ?? 100 }
+  }
+  return next
+}
+
+const MapDocShape = z.object({
   environment: z.enum(['indoors', 'outdoors']).optional(),
   ink: z.boolean().optional(),
   version: z.literal(MAP_VERSION).default(MAP_VERSION),
@@ -223,10 +272,11 @@ export const MapDoc = z.object({
   layers: z.array(Layer).default([]),
   objects: z.array(MapObject).default([]),
   tokens: z.array(Token).default([]),
+  light: Lighting.default(Lighting.parse({})),
   fog: Fog.default(Fog.parse({})),
 })
-export type MapDoc = z.infer<typeof MapDoc>
-export type MapDocInput = z.input<typeof MapDoc>
+export const MapDoc = z.preprocess(upgradeMap, MapDocShape)
+export type MapDoc = z.infer<typeof MapDocShape>
 
 /**
  * Project-wide defaults for new maps (`maquest.json` → `maps`): set once, e.g. the diagonal rule of the system you
@@ -252,7 +302,8 @@ export const MapDefaults = z.object({
       wall: z.object({ color: Color.optional(), width: z.number().positive().optional(), texture: z.string().optional() }).optional(),
     })
     .optional(),
-  fog: z.object({ enabled: z.boolean().optional(), ambient: z.enum(AMBIENT).optional() }).optional(),
+  light: z.object({ enabled: z.boolean().optional(), ambient: Level.optional() }).optional(),
+  fog: z.object({ enabled: z.boolean().optional() }).optional(),
 })
 export type MapDefaults = z.infer<typeof MapDefaults>
 
@@ -264,6 +315,7 @@ export function emptyMap(patch: { cols?: number; rows?: number } = {}, defaults:
   return MapDoc.parse({
     grid: { ...clean(defaults.grid), ...clean(patch) },
     style: { ...style, ...clean(defaults.style), wall: { ...style.wall, ...clean(defaults.style?.wall) } },
+    light: clean(defaults.light),
     fog: clean(defaults.fog),
   })
 }
@@ -274,7 +326,8 @@ export function mapDefaultsOf(doc: MapDoc): MapDefaults {
   return {
     grid: { cols, rows, size, unit, diagonal, show, color, opacity },
     style: structuredClone(doc.style),
-    fog: { enabled: doc.fog.enabled, ambient: doc.fog.ambient },
+    light: { ...doc.light },
+    fog: { enabled: doc.fog.enabled },
   }
 }
 
@@ -312,6 +365,7 @@ export function stringifyMap(doc: MapDoc): string {
   "layers": ${list(doc.layers)},
   "objects": ${list(doc.objects)},
   "tokens": ${list(doc.tokens)},
+  "light": ${JSON.stringify(doc.light)},
   "fog": ${JSON.stringify(doc.fog)}
 }
 `

@@ -23,7 +23,14 @@ import {
   isShaped,
   lineMeasure,
   localBox,
+  doorSpot,
+  moveDoorEnd,
+  enclosedSpace,
   nearestWall,
+  regionShape,
+  visibleObjects,
+  wallGeometry,
+  type DoorSpot,
   pathCells,
   renderMap,
   simplify,
@@ -41,10 +48,26 @@ import {
   type Point,
   type Token,
 } from '@maquest/core/map'
+import { toast } from 'sonner'
 import { api, mediaUrl } from '../../lib/api'
 import { toReact } from './svgReact'
+import { DoorMenu } from './DoorMenu'
 import { moveSnap, snapOf, useMapUI } from './mapStore'
-import { addObject, addToken, duplicateIds, moveIds, patchObject, removeIds, reorder, snapPoint, snapTo, snapToken, withExplored } from './edit'
+import {
+  ownsKey,
+  addObject,
+  addToken,
+  duplicateIds,
+  moveIds,
+  patchObject,
+  removeIds,
+  reorder,
+  snapPoint,
+  snapTo,
+  snapToken,
+  withExplored,
+  withLight,
+} from './edit'
 import { ArrowDown, ArrowUp, BoxSelect, BringToFront, CopyPlus, DoorOpen, Layers, Maximize, SendToBack, Trash2 } from 'lucide-react'
 import { openContextMenu } from '../ContextMenu'
 import { useRightDragPan } from '../../lib/rightDragPan'
@@ -56,13 +79,13 @@ type Gesture =
   | { type: 'pan'; start: Point; view: View }
   | { type: 'move'; ids: string[]; start: Point; base: MapDoc; moved: boolean }
   | { type: 'rotate'; id: string; base: MapDoc }
-  | { type: 'resize'; id: string; corner: number; base: MapDoc }
-  | { type: 'vertex'; id: string; index: number; part: 'pt' | 'in' | 'out'; base: MapDoc }
-  | { type: 'stencil'; start: Point; base: Stamp; rotate: boolean }
+  | { type: 'resize'; id: string; handle: number; base: MapDoc }
+  | { type: 'vertex'; id: string; index: number; base: MapDoc }
+  | { type: 'stencil'; start: Point; base: Stamp; rotate: boolean; handle?: number }
   | { type: 'edge'; field: 'rows' | 'cols' | 'density'; start: Point }
-  | { type: 'shape'; start: Point }
+  | { type: 'shape'; start: Point; zone?: boolean }
   | { type: 'freehand'; points: Point[] }
-  | { type: 'pen'; index: number }
+  | { type: 'pen'; from: Point }
   | { type: 'ruler' }
   | { type: 'marquee'; start: Point; add: boolean }
   | { type: 'erase'; ids: Set<string>; base: MapDoc; broad: boolean }
@@ -70,7 +93,11 @@ type Gesture =
   | { type: 'doorEnd'; id: string; side: -1 | 1; base: MapDoc }
 
 /** What a ring handle on the map changes. */
-type RadiusField = 'size' | 'vision' | 'darkvision' | 'bright' | 'dim'
+type RadiusField = 'size' | 'vision' | 'darkvision' | 'radius'
+
+type Mods = { shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey: boolean }
+type Move = Mods & { clientX: number; clientY: number; buttons: number }
+const MODIFIERS = new Set(['Shift', 'Alt', 'Control', 'Meta'])
 
 type Pen = { kind: 'room' | 'solid' | 'wall'; points: PathPoint[] }
 type Ruler = { mode: 'line' | 'cells'; start: Point; end: Point; cells: Pair[] }
@@ -90,6 +117,9 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
   const [spacePan, setSpacePan] = useState(false)
   const [eraseHover, setEraseHover] = useState<string | null>(null)
   const gesture = useRef<Gesture | null>(null)
+  /** The last drag position: pressing or releasing a modifier key applies it without moving the mouse. */
+  const lastMove = useRef<{ clientX: number; clientY: number; buttons: number } | null>(null)
+  const moveRef = useRef<(e: Move) => void>(() => {})
   /** The latest `cancel`, for the key handler. */
   const cancelRef = useRef<() => boolean>(() => false)
   const ui = useMapUI(
@@ -104,6 +134,7 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
       ruler: s.ruler,
       viewMode: s.viewMode,
       image: s.image,
+      lightKind: s.lightKind,
       selected: s.selected,
       activeLayer: s.activeLayer,
     })),
@@ -116,13 +147,13 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
   const [shift, setShift] = useState(false)
   const terrain = ui.tool === 'brush' || ui.tool === 'wipe'
   const draw = useCallback(
-    (shape: Stamp, alt = false) => {
+    (shape: Stamp) => {
       const state = useMapUI.getState()
       if (state.cutter && !stamp) {
         setStamp(shape)
         return
       }
-      commit(drawStructure(doc, shape, (state.tool === 'solid') !== alt, state.activeLayer))
+      commit(drawStructure(doc, shape, state.tool === 'solid', state.activeLayer))
       setStamp(null)
       select([])
     },
@@ -136,11 +167,12 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
         imageHref: mediaUrl,
         fog: ui.viewMode,
         lighting: ui.viewMode,
+        draft: !!preview,
         idPrefix: `ed-${mapId}-`,
         // The GM sees (and can grab) things left outside the map; the players never do.
         clip: ui.viewMode === 'player',
       }),
-    [shown, ui.viewMode, mapId],
+    [shown, preview, ui.viewMode, mapId],
   )
   const content = useMemo(() => scene.svg.children.map((c, i) => toReact(c, i)), [scene])
 
@@ -148,9 +180,9 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
   const fit = useCallback(() => {
     const r = host.current?.getBoundingClientRect()
     if (!r?.width) return
-    // Keep clear of the floating toolbars: the top bar and the tool rail on the left.
-    const top = 112
-    const left = 110
+    // Keep clear of the floating toolbars: the top bar, and the tool rail with its options on the left.
+    const top = 80
+    const left = r.width > 900 ? 330 : 110
     const w = r.width - left - 80
     const h = r.height - top - 100
     const s = Math.max(0.1, Math.min(w / doc.grid.cols, h / doc.grid.rows))
@@ -240,9 +272,23 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
   // Keys that belong to the viewport's in-progress drawing.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable]')) return
+      if (ownsKey(e)) return
       if (e.key === ' ' && !e.repeat) setSpacePan(true)
       if (e.key === 'Shift') setShift(true)
+      if (MODIFIERS.has(e.key) && gesture.current && lastMove.current) {
+        // Alt alone would open the window menu.
+        e.preventDefault()
+        if (!e.repeat) moveRef.current({ ...lastMove.current, shiftKey: e.shiftKey, altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey })
+      }
+      const undo = (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z'
+      if (undo && (pen || stamp || gesture.current)) {
+        // Undo inside a drawing takes back its last step, not the map's.
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        if (pen && pen.points.length > 1) setPen({ ...pen, points: pen.points.slice(0, -1) })
+        else cancelRef.current()
+        return
+      }
       if (stamp && e.key.startsWith('Arrow')) {
         e.preventDefault()
         e.stopImmediatePropagation()
@@ -271,6 +317,10 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
     const onUp = (e: KeyboardEvent) => {
       if (e.key === ' ') setSpacePan(false)
       if (e.key === 'Shift') setShift(false)
+      if (MODIFIERS.has(e.key) && gesture.current && lastMove.current) {
+        e.preventDefault()
+        moveRef.current({ ...lastMove.current, shiftKey: e.shiftKey, altKey: e.altKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey })
+      }
     }
     window.addEventListener('keydown', onKey, true)
     window.addEventListener('keyup', onUp)
@@ -311,6 +361,7 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
     setStamp(null)
     setAdjustingDensity(false)
     gesture.current = null
+    lastMove.current = null
     setPen(null)
     setPreview(null)
     setDrawing(null)
@@ -322,6 +373,7 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
 
   useEffect(() => {
     cancelRef.current = cancel
+    moveRef.current = applyMove
   })
   /** Whether the last right press cancelled something, so its contextmenu event opens no menu. */
   const cancelled = useRef(false)
@@ -354,7 +406,14 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
       return
     }
     if (stamp) {
-      gesture.current = { type: 'stencil', start: p, base: stamp, rotate: !!target?.closest('[data-stamp-rotate]') }
+      const grip = target?.closest('[data-stamp-resize]')?.getAttribute('data-stamp-resize')
+      gesture.current = {
+        type: 'stencil',
+        start: p,
+        base: stamp,
+        rotate: !!target?.closest('[data-stamp-rotate]'),
+        ...(grip ? { handle: Number(grip) } : {}),
+      }
       return
     }
     const handle = target?.closest('[data-handle]')?.getAttribute('data-handle')
@@ -365,8 +424,8 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
       else if (kind === 'door') gesture.current = { type: 'doorEnd', id: handleOwner.id, side: n === 'a' ? -1 : 1, base: doc }
       else if (!selectedObject) return
       else if (kind === 'rotate') gesture.current = { type: 'rotate', id: selectedObject.id, base: doc }
-      else if (kind === 'resize') gesture.current = { type: 'resize', id: selectedObject.id, corner: Number(n), base: doc }
-      else gesture.current = { type: 'vertex', id: selectedObject.id, index: Number(n), part: kind as 'pt' | 'in' | 'out', base: doc }
+      else if (kind === 'resize') gesture.current = { type: 'resize', id: selectedObject.id, handle: Number(n), base: doc }
+      else gesture.current = { type: 'vertex', id: selectedObject.id, index: Number(n), base: doc }
       return
     }
     const s = step(tool, e)
@@ -409,7 +468,14 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
         return
       }
       case 'door': {
-        const at = doorSpot(p, s)
+        // Pressing a door that is already there grabs it instead of stacking another on top.
+        const there = target?.closest('[data-kind="door"]')?.getAttribute('data-id')
+        if (there) {
+          select([there])
+          gesture.current = { type: 'move', ids: [there], start: p, base: doc, moved: false }
+          return
+        }
+        const at = placeDoor(doc, p, s)
         const r = addObject(doc, { kind: 'door', ...at }, ui.activeLayer)
         commit(r.doc)
         select([r.id])
@@ -438,8 +504,18 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
         return
       }
       case 'light': {
-        const r = addObject(doc, { kind: 'light', ...snapPoint(p, s) }, ui.activeLayer)
-        commit(r.doc)
+        const there = target?.closest('[data-kind="light"], [data-kind="zone"]')?.getAttribute('data-id')
+        if (there) {
+          select([there])
+          gesture.current = { type: 'move', ids: [there], start: p, base: doc, moved: false }
+          return
+        }
+        if (ui.lightKind === 'zone') {
+          gesture.current = { type: 'shape', start: p, zone: true }
+          return
+        }
+        const r = addObject(doc, { kind: 'light', ...offWall(doc, snapPoint(p, s), p) }, ui.activeLayer)
+        commit(withLight(r.doc))
         select([r.id])
         return
       }
@@ -467,6 +543,30 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
     }
   }
 
+  /** A light zone: the drawn rectangle, or after a plain click the whole room under it. */
+  function addZone(box: { a: Point; b: Point } | null, at: Point) {
+    let zone: Point & { shape: Stamp['shape'] }
+    if (box) {
+      const { w, h, center } = boxOf(box)
+      if (w < 0.1 || h < 0.1) return
+      zone = { ...center, shape: { type: 'rect', w, h } }
+    } else {
+      const space = regionShape(enclosedSpace(doc, at), { x: 0, y: 0 })
+      if (!space) {
+        toast('Click inside a room, or drag a rectangle')
+        return
+      }
+      zone = centerStamp({ x: 0, y: 0, shape: space })
+    }
+    const r = addObject(
+      doc,
+      { kind: 'zone', x: zone.x, y: zone.y, shape: zone.shape, level: doc.light.enabled && doc.light.ambient < 50 ? 60 : 25 },
+      ui.activeLayer,
+    )
+    commit(withLight(r.doc))
+    select([r.id])
+  }
+
   /** The topmost object or token under a screen point (pointer capture hides it from event targets). */
   function hitAt(x: number, y: number, broad: boolean): string | null {
     for (const el of document.elementsFromPoint(x, y)) {
@@ -486,23 +586,18 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
       finishPen(true)
       return
     }
-    const points = pen && pen.kind === kind ? [...pen.points, { x: p.x, y: p.y }] : [{ x: p.x, y: p.y }]
-    setPen({ kind, points })
-    gesture.current = { type: 'pen', index: points.length - 1 }
-  }
-
-  function doorSpot(p: Point, s: number) {
-    const near = nearestWall(scene.geometry, p, 1)
-    if (!near) return { ...snapPoint(p, s ? 0.5 : 0), rotation: 0 }
-    const rad = (near.rotation * Math.PI) / 180
-    let { x, y } = near
-    // Center doors in a cell along straight walls.
-    if (s && Math.abs(Math.sin(rad)) < 0.05) x = Math.floor(x) + 0.5
-    if (s && Math.abs(Math.cos(rad)) < 0.05) y = Math.floor(y) + 0.5
-    return { x, y, rotation: Math.round(near.rotation * 100) / 100 }
+    const last = pen?.points.at(-1)
+    // The second press of a double-click lands on the point just placed.
+    if (!last || last.x !== p.x || last.y !== p.y) setPen({ kind, points: pen && pen.kind === kind ? [...pen.points, p] : [p] })
+    gesture.current = { type: 'pen', from: p }
   }
 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (gesture.current) lastMove.current = { clientX: e.clientX, clientY: e.clientY, buttons: e.buttons }
+    applyMove(e)
+  }
+
+  const applyMove = (e: Move) => {
     // A right press while dragging (no pointerdown fires for a second button) cancels the drag.
     if (e.buttons & 2 && gesture.current && gesture.current.type !== 'pan') {
       cancel()
@@ -539,27 +634,34 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
           setPreview(patchObject(g.base, g.id, { size }))
           return
         }
-        const v = Math.max(0, s ? Math.round(dist / Math.max(0.5, s)) * Math.max(0.5, s) : Math.round(dist * 100) / 100)
+        const v = Math.max(g.field === 'radius' ? 0.5 : 0, s ? Math.round(dist / Math.max(0.5, s)) * Math.max(0.5, s) : Math.round(dist * 100) / 100)
         setPreview(patchObject(g.base, g.id, { [g.field]: g.field === 'darkvision' && !v ? undefined : v }))
         return
       }
       case 'doorEnd': {
         const o = g.base.objects.find((x) => x.id === g.id)
         if (o?.kind !== 'door') return
-        const other = toWorld(o, { x: (-g.side * o.width) / 2, y: 0 })
-        const local = toLocal(o, p)
-        const along = s ? Math.round(local.x / (s / 2)) * (s / 2) : local.x
-        const end = toWorld(o, { x: along, y: 0 })
-        const width = Math.max(0.25, Math.abs(along + (g.side * o.width) / 2))
-        setPreview(patchObject(g.base, g.id, { width, x: (other.x + end.x) / 2, y: (other.y + end.y) / 2 }))
+        setPreview(patchObject(g.base, g.id, moveDoorEnd(o, g.side, doorEndSpot(g.base, o, p, s))))
         return
       }
       case 'pan':
         setView({ ...g.view, x: g.view.x + e.clientX - g.start.x, y: g.view.y + e.clientY - g.start.y })
         return
       case 'move': {
-        const dx = snapTo(p.x - g.start.x, s)
-        const dy = snapTo(p.y - g.start.y, s)
+        let dx = snapTo(p.x - g.start.x, s)
+        let dy = snapTo(p.y - g.start.y, s)
+        // Shift keeps the move on one axis.
+        if (e.shiftKey && Math.abs(p.x - g.start.x) < Math.abs(p.y - g.start.y)) dx = 0
+        else if (e.shiftKey) dy = 0
+        const only = g.ids.length === 1 ? g.base.objects.find((x) => x.id === g.ids[0]) : undefined
+        if (only && !only.locked && (only.kind === 'door' || only.kind === 'light')) {
+          // A few pixels of slack, so a click never nudges it.
+          if (!g.moved && Math.hypot(p.x - g.start.x, p.y - g.start.y) < px(4)) return
+          g.moved = true
+          const at = { x: only.x + p.x - g.start.x, y: only.y + p.y - g.start.y }
+          setPreview(patchObject(g.base, only.id, only.kind === 'door' ? placeDoor(g.base, at, s, only) : offWall(g.base, snapPoint(at, s), at)))
+          return
+        }
         if (!dx && !dy && !g.moved) return
         g.moved = true
         let next = moveIds(g.base, g.ids, dx, dy, !!s)
@@ -574,40 +676,22 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
       case 'rotate': {
         const o = g.base.objects.find((x) => x.id === g.id)!
         let deg = (Math.atan2(p.y - o.y, p.x - o.x) * 180) / Math.PI + 90
-        if (!(e.ctrlKey || e.metaKey)) deg = Math.round(deg / 15) * 15
+        deg = snapTo(deg, e.shiftKey ? 15 : 1)
         deg = ((deg % 360) + 360) % 360
         setPreview(replace(g.base, { ...o, rotation: deg }))
         return
       }
       case 'resize': {
         const o = g.base.objects.find((x) => x.id === g.id)!
-        const b = localBox(o)
-        const corners = [
-          { x: b.x, y: b.y },
-          { x: b.x + b.w, y: b.y },
-          { x: b.x + b.w, y: b.y + b.h },
-          { x: b.x, y: b.y + b.h },
-        ]
-        const fixed = corners[(g.corner + 2) % 4]
-        const local = toLocal(o, snapPoint(p, s && !o.rotation ? s : 0))
-        const w = Math.max(0.1, Math.abs(local.x - fixed.x))
-        const h = Math.max(0.1, Math.abs(local.y - fixed.y))
-        const center = toWorld(o, { x: (local.x + fixed.x) / 2, y: (local.y + fixed.y) / 2 })
-        setPreview(replace(g.base, resized(o, w, h, center)))
+        const to = resizeBox(o, localBox(o), g.handle, snapPoint(p, s && !o.rotation ? s : 0), e)
+        setPreview(replace(g.base, resized(o, to.w, to.h, to.center)))
         return
       }
       case 'vertex': {
         const o = g.base.objects.find((x) => x.id === g.id)!
         if (!isShaped(o) || o.shape.type !== 'path') return
-        const local = toLocal(o, g.part === 'pt' ? snapPoint(p, s && !o.rotation ? s : 0) : p)
-        const points = o.shape.points.map((pt, i) => {
-          if (i !== g.index) return pt
-          if (g.part === 'pt') return { ...pt, x: local.x, y: local.y }
-          const rel = { x: local.x - pt.x, y: local.y - pt.y }
-          const mirror = { x: -rel.x, y: -rel.y }
-          // Alt breaks the handle pair; otherwise the opposite handle mirrors for a smooth curve.
-          return g.part === 'out' ? { ...pt, out: rel, ...(e.altKey ? {} : { in: mirror }) } : { ...pt, in: rel, ...(e.altKey ? {} : { out: mirror }) }
-        })
+        const local = toLocal(o, snapPoint(p, s && !o.rotation ? s : 0))
+        const points = o.shape.points.map((pt, i) => (i === g.index ? { ...pt, ...local } : pt))
         setPreview(replace(g.base, { ...o, shape: { ...o.shape, points } }))
         return
       }
@@ -621,38 +705,27 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
       }
       case 'stencil': {
         const { base, start } = g
-        if (g.rotate) {
+        if (g.handle !== undefined) {
+          const o = stampObject(base)
+          const to = resizeBox(o, localBox(o), g.handle, snapPoint(p, s && !base.rotation ? s : 0), e)
+          const next = resized(o, to.w, to.h, to.center)
+          if (isShaped(next)) setStamp({ x: next.x, y: next.y, rotation: next.rotation, shape: next.shape })
+        } else if (g.rotate) {
           const angle = ((Math.atan2(p.y - base.y, p.x - base.x) - Math.atan2(start.y - base.y, start.x - base.x)) * 180) / Math.PI
           setStamp({ ...base, rotation: snapTo(base.rotation + angle, e.shiftKey ? 15 : 1) })
         } else setStamp({ ...base, x: base.x + snapTo(p.x - start.x, s), y: base.y + snapTo(p.y - start.y, s) })
         return
       }
       case 'shape':
-        {
-          const b = snapPoint(p, s)
-          if (e.shiftKey) {
-            const dx = b.x - g.start.x,
-              dy = b.y - g.start.y
-            const length = Math.max(Math.abs(dx), Math.abs(dy))
-            b.x = g.start.x + (Math.sign(dx) || 1) * length
-            b.y = g.start.y + (Math.sign(dy) || 1) * length
-          }
-          setDrawing({ a: g.start, b })
-        }
+        // A zone is a click until the pointer really moves.
+        if (g.zone && !drawing && Math.hypot(p.x - g.start.x, p.y - g.start.y) < px(6)) return
+        setDrawing(drawBox(g.zone ? snapPoint(g.start, s) : g.start, snapPoint(p, s), e))
         return
       case 'freehand':
         g.points.push(p)
         setStroke([...g.points])
         return
       case 'pen':
-        setPen((cur) => {
-          if (!cur) return cur
-          const pt = cur.points[g.index]
-          const out = { x: p.x - pt.x, y: p.y - pt.y }
-          if (Math.hypot(out.x, out.y) < 0.15) return cur
-          const points = cur.points.map((q, i) => (i === g.index ? { ...q, out, in: { x: -out.x, y: -out.y } } : q))
-          return { ...cur, points }
-        })
         return
       case 'ruler':
         setRuler((r) => (r ? { ...r, end: p, cells: traceCell(r.cells, cellOf(p)) } : r))
@@ -667,6 +740,7 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
     const g = gesture.current
     setAdjustingDensity(false)
     gesture.current = null
+    lastMove.current = null
     if (!g) return
     const st = useMapUI.getState()
     switch (g.type) {
@@ -695,17 +769,25 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
       case 'doorEnd':
         if (preview) commit(preview)
         break
+      case 'pen': {
+        // Dragging draws one stretch of wall: from where the button went down to where it came up.
+        const end = snapPoint(toMap(e), step(tool, e))
+        if (pen && Math.hypot(end.x - g.from.x, end.y - g.from.y) >= Math.max(0.25, px(12))) penDown(pen.kind, end)
+        gesture.current = null
+        break
+      }
       case 'shape': {
-        const a = g.start
-        const b = drawing?.b ?? a
         setDrawing(null)
-        let w = Math.abs(b.x - a.x)
-        let h = Math.abs(b.y - a.y)
-        if (e.shiftKey) w = h = Math.max(w, h)
-        if (w < 0.1 || h < 0.1) break
-        const center = { x: a.x + (Math.sign(b.x - a.x) * w) / 2, y: a.y + (Math.sign(b.y - a.y) * h) / 2 }
+        if (g.zone) {
+          addZone(drawing, g.start)
+          break
+        }
+        if (!drawing) break
+        const box = boxOf(drawing)
+        if (box.w < 0.1 || box.h < 0.1) break
+        const { w, h } = box
         const shape = st.shape === 'ellipse' ? { type: 'ellipse' as const, rx: w / 2, ry: h / 2 } : { type: 'rect' as const, w, h }
-        draw({ ...center, shape, rotation: 0 }, e.altKey)
+        draw({ ...box.center, shape, rotation: 0 })
         break
       }
       case 'freehand': {
@@ -727,7 +809,7 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
               st.activeLayer,
             ).doc,
           )
-        } else if (points.length >= 3) draw(centerStamp({ x: o.x, y: o.y, shape: { type: 'path', points, closed: true } }), e.altKey)
+        } else if (points.length >= 3) draw(centerStamp({ x: o.x, y: o.y, shape: { type: 'path', points, closed: true } }))
         break
       }
       case 'marquee': {
@@ -740,6 +822,7 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
         const y1 = Math.max(m.a.y, m.b.y)
         const hits = [
           ...doc.objects.filter((o) => {
+            if (o.kind === 'room') return false
             const b = worldBox(o)
             return b.x >= x0 && b.y >= y0 && b.x + b.w <= x1 && b.y + b.h <= y1
           }),
@@ -775,7 +858,7 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
 
   const right = v.x + shown.grid.cols * v.s,
     bottom = v.y + shown.grid.rows * v.s
-  const rotateY = stamp ? localBox({ ...stamp, kind: 'room', op: 'add', id: '', layers: [] }).y - px(26) : 0
+  const rotateY = stamp ? localBox(stampObject(stamp)).y - px(26) : 0
   const cursorStyle = tool === 'pan' ? 'grab' : tool === 'select' ? 'default' : tool === 'eraser' ? (eraseHover ? 'pointer' : 'cell') : 'crosshair'
 
   return (
@@ -827,11 +910,15 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
               eraseHover={tool === 'eraser' ? eraseHover : null}
               pen={pen}
               cursor={cursor}
-              drawing={drawing && { ...drawing, ellipse: ui.shape === 'ellipse', subtract: ui.tool === 'solid' }}
+              drawing={drawing && { ...drawing, ellipse: ui.shape === 'ellipse', subtract: ui.tool === 'solid', zone: ui.tool === 'light' }}
               stroke={stroke && { points: stroke, brush: terrain || ui.tool === 'note', width: terrain ? ui.brushWidth : ui.stroke.width }}
               marquee={marquee}
               ruler={ruler}
-              doorGhost={tool === 'door' && cursor ? doorSpot(cursor, snapOf('door')) : null}
+              doorGhost={
+                tool === 'door' && cursor && !gesture.current && !doc.objects.some((o) => o.kind === 'door' && insideBox(doc, o.id, cursor))
+                  ? placeDoor(doc, cursor, snapOf('door'))
+                  : null
+              }
             />
             {drawing && (
               <g transform={`translate(${drawing.b.x} ${drawing.b.y}) scale(${px(1)})`} pointerEvents="none">
@@ -853,6 +940,9 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
                   style={{ cursor: 'move' }}
                 />
                 <path d={`M0 ${rotateY}v${px(26)}`} stroke={ACCENT} strokeWidth={px(2)} />
+                {gripPoints(localBox(stampObject(stamp))).map(([x, y], i) => (
+                  <Grip key={i} data-stamp-resize={i} x={x} y={y} index={i} px={px} />
+                ))}
                 <circle data-stamp-rotate="" cy={rotateY} r={px(9)} fill="var(--color-panel)" stroke={ACCENT} strokeWidth={px(2)} style={{ cursor: 'grab' }} />
               </g>
             )}
@@ -925,6 +1015,16 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
             {text}
           </button>
         ))}
+      {view && ui.viewMode === 'gm' && selectedObject?.kind === 'door' && !preview && !stamp && (
+        <DoorMenu
+          key={selectedObject.id}
+          door={selectedObject}
+          at={{ x: v.x + selectedObject.x * v.s, y: v.y + selectedObject.y * v.s }}
+          scale={v.s}
+          onEnter={() => setCursor(null)}
+          onChange={(patch) => commit(withExplored(patchObject(doc, selectedObject.id, patch)))}
+        />
+      )}
       {stamp && (
         <div className={cn(floating, 'absolute bottom-16 left-1/2 -translate-x-1/2 flex items-center gap-2 p-1.5')} onPointerDown={(e) => e.stopPropagation()}>
           <span className="px-2 text-xs tabular text-fg-muted">Drag to move · {stamp.rotation}°</span>
@@ -949,10 +1049,110 @@ function centerStamp(input: Point & { shape: Extract<Stamp['shape'], { type: 'pa
   return { x: input.x + x, y: input.y + y, rotation: 0, shape: { ...input.shape, points: input.shape.points.map((p) => ({ ...p, x: p.x - x, y: p.y - y })) } }
 }
 
-/** Rooms and areas cover the map; the eraser only takes them when the stroke starts on one. */
+const stampObject = (stamp: Stamp): MapObject => ({ ...stamp, kind: 'room', op: 'add', id: '', layers: [] })
+
+/** The rectangle a drag draws: Shift keeps it square, Alt grows it from the center. */
+function drawBox(start: Point, to: Point, e: Mods): { a: Point; b: Point } {
+  let dx = to.x - start.x
+  let dy = to.y - start.y
+  if (e.shiftKey) {
+    const length = Math.max(Math.abs(dx), Math.abs(dy))
+    dx = (Math.sign(dx) || 1) * length
+    dy = (Math.sign(dy) || 1) * length
+  }
+  return { a: e.altKey ? { x: start.x - dx, y: start.y - dy } : start, b: { x: start.x + dx, y: start.y + dy } }
+}
+
+const boxOf = ({ a, b }: { a: Point; b: Point }) => ({
+  w: Math.abs(b.x - a.x),
+  h: Math.abs(b.y - a.y),
+  center: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+})
+
+/** Resize handles around a box, clockwise: corners 0–3 from the top left, then sides 4–7 from the top. */
+const gripPoints = (b: { x: number; y: number; w: number; h: number }): [number, number][] => [
+  [b.x, b.y],
+  [b.x + b.w, b.y],
+  [b.x + b.w, b.y + b.h],
+  [b.x, b.y + b.h],
+  [b.x + b.w / 2, b.y],
+  [b.x + b.w, b.y + b.h / 2],
+  [b.x + b.w / 2, b.y + b.h],
+  [b.x, b.y + b.h / 2],
+]
+
+/**
+ * New size of a box whose handle is dragged to `p`, as in graphics apps: the opposite side stays put, Shift keeps the
+ * proportions and Alt resizes around the center.
+ */
+function resizeBox(o: { x: number; y: number; rotation?: number }, b: { x: number; y: number; w: number; h: number }, handle: number, p: Point, e: Mods) {
+  const [gx, gy] = gripPoints(b)[handle]
+  const mid = { x: b.x + b.w / 2, y: b.y + b.h / 2 }
+  // Which way the handle points: -1, 0 or 1 per axis.
+  const sx = Math.sign(Math.round((gx - mid.x) * 1e6))
+  const sy = Math.sign(Math.round((gy - mid.y) * 1e6))
+  const local = toLocal(o, p)
+  const from = { x: e.altKey ? mid.x : gx - sx * b.w, y: e.altKey ? mid.y : gy - sy * b.h }
+  const grow = e.altKey ? 2 : 1
+  let w = sx ? Math.max(0.1, (local.x - from.x) * sx * grow) : b.w
+  let h = sy ? Math.max(0.1, (local.y - from.y) * sy * grow) : b.h
+  if (e.shiftKey) {
+    const k = sx && sy ? Math.max(w / b.w, h / b.h) : sx ? w / b.w : h / b.h
+    w = b.w * k
+    h = b.h * k
+  }
+  const at = e.altKey ? mid : { x: sx ? from.x + (sx * w) / 2 : mid.x, y: sy ? from.y + (sy * h) / 2 : mid.y }
+  return { w, h, center: toWorld(o, at) }
+}
+
+type DoorObject = Extract<MapObject, { kind: 'door' }>
+
+/** Walls as they are without one of the doors, so moving it can put it back where it was. */
+const wallsWithout = (doc: MapDoc, id?: string) =>
+  wallGeometry(
+    doc,
+    visibleObjects(doc).filter((o) => o.id !== id),
+  )
+
+/** Where a door lands near `p`: on a wall, across a passage, or (away from walls) where the pointer is. */
+function placeDoor(doc: MapDoc, p: Point, s: number, door?: DoorObject): DoorSpot {
+  // Without snapping a door that is moved goes exactly where it is dragged.
+  const spot = door && !s ? null : doorSpot(wallsWithout(doc, door?.id), p, doc.style.wall.width, !!s)
+  if (!spot) return { ...snapPoint(p, s ? 0.5 : 0), rotation: door?.rotation ?? 0 }
+  // A door has no front in the snap, so keep the way it was facing.
+  const turned = door ? Math.abs(((spot.rotation - door.rotation + 540) % 360) - 180) > 90 : false
+  return { ...spot, rotation: turned ? (spot.rotation + 180) % 360 : spot.rotation }
+}
+
+/** Where the dragged end of a door goes: the face of a wall it reaches, else the half grid. */
+function doorEndSpot(doc: MapDoc, door: DoorObject, p: Point, s: number): Point {
+  if (!s) return p
+  const near = nearestWall(wallsWithout(doc, door.id), p, 0.35)
+  if (!near) return snapPoint(p, 0.5)
+  const angle = Math.atan2(p.y - door.y, p.x - door.x)
+  const lean = Math.abs(Math.sin(angle - (near.rotation * Math.PI) / 180))
+  // Along its own wall a door grows in half cells; across, it stops at the face of the wall it meets.
+  if (lean < 0.35) {
+    const q = snapPoint(near, 0.5)
+    return Math.hypot(q.x - near.x, q.y - near.y) < 0.3 ? q : near
+  }
+  const back = doc.style.wall.width / 2 / lean
+  return { x: near.x - Math.cos(angle) * back, y: near.y - Math.sin(angle) * back }
+}
+
+/** A lamp on a wall line would shine into the rock; put it on the pointer's side. */
+function offWall(doc: MapDoc, at: Point, pointer: Point): Point {
+  const near = nearestWall(wallsWithout(doc), at, 0.3)
+  if (!near) return at
+  const rad = (near.rotation * Math.PI) / 180
+  const normal = { x: -Math.sin(rad), y: Math.cos(rad) }
+  const side = (pointer.x - near.x) * normal.x + (pointer.y - near.y) * normal.y < 0 ? -1 : 1
+  return { x: Math.round((near.x + normal.x * side * 0.35) * 100) / 100, y: Math.round((near.y + normal.y * side * 0.35) * 100) / 100 }
+}
+
+/** Painted terrain covers the map; the eraser only takes it when the stroke starts on it. */
 function isBroad(d: MapDoc, id: string) {
-  const kind = d.objects.find((o) => o.id === id)?.kind
-  return kind === 'room' || kind === 'area'
+  return d.objects.find((o) => o.id === id)?.kind === 'area'
 }
 
 /** Whether a point lies in an object's (rotated) box or a token's footprint. */
@@ -1018,17 +1218,19 @@ type OverlayProps = {
   eraseHover: string | null
   pen: Pen | null
   cursor: Point | null
-  drawing: { a: Point; b: Point; ellipse: boolean; subtract: boolean } | null
+  drawing: { a: Point; b: Point; ellipse: boolean; subtract: boolean; zone: boolean } | null
   stroke: { points: Point[]; brush: boolean; width: number } | null
   marquee: { a: Point; b: Point } | null
   ruler: Ruler | null
-  doorGhost: { x: number; y: number; rotation: number } | null
+  doorGhost: DoorSpot | null
 }
 
 function Overlays({ doc, px, selected, selectedObject, selectedToken, eraseHover, pen, cursor, drawing, stroke, marquee, ruler, doorGhost }: OverlayProps) {
   const thin = { vectorEffect: 'non-scaling-stroke' as const, strokeWidth: 1.5 }
   const boxes = selected.flatMap((id) => {
     const o = doc.objects.find((x) => x.id === id)
+    // Space has no box of its own: the outline of a drawing is not a thing to grab.
+    if (o?.kind === 'room') return []
     if (o) {
       const b = localBox(o)
       const pad = px(3)
@@ -1054,61 +1256,28 @@ function Overlays({ doc, px, selected, selectedObject, selectedToken, eraseHover
   const handle = px(5)
   let handles: ReactNode = null
   const o = selectedObject
-  if (o && !o.locked) {
+  if (o && !o.locked && o.kind !== 'room') {
     const b = localBox(o)
     const rotY = b.y - px(22)
     const resizable = o.kind === 'image' || o.kind === 'label' || (isShaped(o) && o.kind !== 'wall') || (isShaped(o) && o.shape.type !== 'path')
     const path = isShaped(o) && o.shape.type === 'path' ? o.shape : null
     handles = (
       <g transform={transformOf(o)}>
-        {o.kind !== 'light' && (
+        {o.kind !== 'light' && o.kind !== 'door' && (
           <>
             <line x1={0} y1={b.y} x2={0} y2={rotY} stroke={ACCENT} {...thin} pointerEvents="none" />
             <circle data-handle="rotate" cx={0} cy={rotY} r={handle} fill="white" stroke={ACCENT} {...thin} style={{ cursor: 'grab' }} />
           </>
         )}
         {resizable &&
-          !path &&
-          [
-            [b.x, b.y],
-            [b.x + b.w, b.y],
-            [b.x + b.w, b.y + b.h],
-            [b.x, b.y + b.h],
-          ].map(([x, y], i) => (
-            <rect
-              key={i}
-              data-handle={`resize-${i}`}
-              x={x - handle}
-              y={y - handle}
-              width={handle * 2}
-              height={handle * 2}
-              fill="white"
-              stroke={ACCENT}
-              {...thin}
-              style={{ cursor: i % 2 ? 'nesw-resize' : 'nwse-resize' }}
-            />
-          ))}
+          (!path || o.kind === 'zone') &&
+          gripPoints(b)
+            .slice(0, o.kind === 'label' ? 4 : 8)
+            .map(([x, y], i) => <Grip key={i} data-handle={`resize-${i}`} x={x} y={y} index={i} px={px} />)}
         {path &&
+          o.kind !== 'zone' &&
           path.points.map((p, i) => (
             <g key={i}>
-              {(['in', 'out'] as const).map((side) => {
-                const h = p[side]
-                return h ? (
-                  <g key={side}>
-                    <line
-                      x1={p.x}
-                      y1={p.y}
-                      x2={p.x + h.x}
-                      y2={p.y + h.y}
-                      stroke={ACCENT}
-                      vectorEffect="non-scaling-stroke"
-                      strokeWidth={1}
-                      pointerEvents="none"
-                    />
-                    <circle data-handle={`${side}-${i}`} cx={p.x + h.x} cy={p.y + h.y} r={handle * 0.8} fill={ACCENT} style={{ cursor: 'move' }} />
-                  </g>
-                ) : null
-              })}
               <rect
                 data-handle={`pt-${i}`}
                 x={p.x - handle}
@@ -1133,7 +1302,7 @@ function Overlays({ doc, px, selected, selectedObject, selectedToken, eraseHover
               fill="white"
               stroke={ACCENT}
               {...thin}
-              style={{ cursor: 'ew-resize' }}
+              style={{ cursor: 'move' }}
             />
           ))}
       </g>
@@ -1141,8 +1310,7 @@ function Overlays({ doc, px, selected, selectedObject, selectedToken, eraseHover
     if (o.kind === 'light')
       handles = (
         <g>
-          <RadiusHandle at={o} r={o.dim} angle={45} field="dim" label={`Dim ${formatDistance(o.dim, doc.grid)}`} color="#ffd27a" dashed px={px} />
-          <RadiusHandle at={o} r={o.bright} angle={-45} field="bright" label={`Bright ${formatDistance(o.bright, doc.grid)}`} color="#ffd27a" px={px} />
+          <RadiusHandle at={o} r={o.radius} angle={-45} field="radius" label={`Reach ${formatDistance(o.radius, doc.grid)}`} color="#ffd27a" dashed px={px} />
         </g>
       )
   }
@@ -1229,7 +1397,7 @@ function Overlays({ doc, px, selected, selectedObject, selectedToken, eraseHover
           const w = Math.abs(drawing.b.x - drawing.a.x)
           const h = Math.abs(drawing.b.y - drawing.a.y)
           const color = drawing.subtract ? 'var(--color-danger)' : ACCENT
-          return drawing.ellipse ? (
+          return drawing.ellipse && !drawing.zone ? (
             <ellipse
               cx={x + w / 2}
               cy={y + h / 2}
@@ -1273,11 +1441,32 @@ function Overlays({ doc, px, selected, selectedObject, selectedToken, eraseHover
       )}
       {doorGhost && (
         <g transform={transformOf(doorGhost)} pointerEvents="none" opacity={0.7}>
-          <rect x={-0.5} y={-0.12} width={1} height={0.24} fill="#8a5a2b" stroke={ACCENT} {...thin} />
+          <rect x={-(doorGhost.width ?? 1) / 2} y={-0.12} width={doorGhost.width ?? 1} height={0.24} fill="#8a5a2b" stroke={ACCENT} {...thin} />
         </g>
       )}
       {ruler && <RulerOverlay ruler={ruler} doc={doc} px={px} />}
     </g>
+  )
+}
+
+const GRIP_CURSORS = ['nwse-resize', 'nesw-resize', 'nwse-resize', 'nesw-resize', 'ns-resize', 'ew-resize', 'ns-resize', 'ew-resize']
+
+/** A square resize handle (see `gripPoints`). */
+function Grip({ x, y, index, px, ...data }: { x: number; y: number; index: number; px: (n: number) => number; [data: `data-${string}`]: string | number }) {
+  const r = px(index < 4 ? 5 : 4)
+  return (
+    <rect
+      {...data}
+      x={x - r}
+      y={y - r}
+      width={r * 2}
+      height={r * 2}
+      fill="white"
+      stroke={ACCENT}
+      vectorEffect="non-scaling-stroke"
+      strokeWidth={1.5}
+      style={{ cursor: GRIP_CURSORS[index] }}
+    />
   )
 }
 
@@ -1399,7 +1588,7 @@ function MapMenu({ doc, commit, ids }: { doc: MapDoc; commit: (next: MapDoc) => 
         <>
           {ids.length > 1 && <MenuLabel>{ids.length} selected</MenuLabel>}
           {door?.kind === 'door' && (
-            <MenuItem icon={DoorOpen} onClick={() => commit(withExplored(patchObject(doc, door.id, { open: !door.open })))}>
+            <MenuItem icon={DoorOpen} shortcut="O" onClick={() => commit(withExplored(patchObject(doc, door.id, { open: !door.open })))}>
               {door.open ? 'Close door' : 'Open door'}
             </MenuItem>
           )}

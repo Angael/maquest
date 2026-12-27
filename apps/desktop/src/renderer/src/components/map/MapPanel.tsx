@@ -17,6 +17,7 @@ import {
   PenTool,
   Plus,
   SquareDashed,
+  SunDim,
   Trash2,
   Type,
   UserRound,
@@ -41,19 +42,20 @@ import { Button, IconButton, Input, Label, Segmented, Select, cn, floating } fro
 import { useMapUI } from './mapStore'
 import { ColorInput, TextureSelect } from './MapToolbar'
 import { duplicateIds, patchObject, removeIds, reorder } from './edit'
-import { FillRow, NumField, Row, Section, TextField, Toggle } from './fields'
+import { FillRow, LevelSlider, NumField, Row, Section, TextField, Toggle } from './fields'
 
 type Props = { doc: MapDoc; commit: (next: MapDoc) => void }
 
 const KIND: Record<MapObjectKind | 'token', { label: string; icon: LucideIcon }> = {
-  room: { label: 'Room', icon: SquareDashed },
+  room: { label: 'Space', icon: SquareDashed },
   area: { label: 'Painted area', icon: PaintBucket },
   wall: { label: 'Wall', icon: BrickWall },
   path: { label: 'Path', icon: PenTool },
   door: { label: 'Door', icon: DoorOpen },
   image: { label: 'Image', icon: ImageIcon },
   label: { label: 'Label', icon: Type },
-  light: { label: 'Light', icon: Lightbulb },
+  light: { label: 'Light source', icon: Lightbulb },
+  zone: { label: 'Light zone', icon: SunDim },
   token: { label: 'Token', icon: UserRound },
 }
 
@@ -80,7 +82,8 @@ export function SelectionPanel({ doc, commit }: Props) {
   const selected = useMapUI((s) => s.selected)
   const select = useMapUI((s) => s.select)
   const items = selected.flatMap((id) => [...doc.objects.filter((o) => o.id === id), ...doc.tokens.filter((t) => t.id === id)])
-  if (!items.length) return null
+  // Space is drawn, not picked: a selection of nothing else (Ctrl+A) has no fields, only moves.
+  if (!items.length || items.every((i) => 'kind' in i && i.kind === 'room')) return null
   const ids = items.map((i) => i.id)
   const one = items.length === 1 ? items[0] : null
   const patch = (p: Record<string, unknown>) => one && commit(patchObject(doc, one.id, p))
@@ -197,26 +200,6 @@ function ObjectFields({ doc, o, patch }: { doc: MapDoc; o: MapObject; patch: (p:
   return (
     <>
       <TextField label="Name" value={o.name ?? ''} placeholder={KIND[o.kind].label} onChange={(name) => patch({ name: name || undefined })} />
-      {o.kind === 'room' && (
-        <>
-          {o.op !== 'subtract' && (
-            <Row label="Light">
-              <Segmented
-                label="Light inside the room"
-                className="min-w-0 flex-1"
-                value={o.light ?? 'auto'}
-                onChange={(v) => patch({ light: v === 'auto' ? undefined : v })}
-                options={[
-                  { value: 'auto', label: 'Auto', showLabel: true },
-                  { value: 'light', label: 'Lit', showLabel: true },
-                  { value: 'dim', label: 'Dim', showLabel: true },
-                  { value: 'dark', label: 'Dark', showLabel: true },
-                ]}
-              />
-            </Row>
-          )}
-        </>
-      )}
       {o.kind === 'area' && o.op === 'add' && <FillRow label="Paint" fill={o.fill} onChange={(fill) => patch({ fill })} />}
       {o.kind === 'path' && (
         <>
@@ -250,11 +233,10 @@ function ObjectFields({ doc, o, patch }: { doc: MapDoc; o: MapObject; patch: (p:
           {shape && (shape.type !== 'path' || shape.closed) && (
             <>
               <Toggle
-                label="Solid inside (roof, rock, pillar)"
-                checked={!!o.fill}
-                onChange={(on) => patch({ fill: on ? { texture: 'shingles' } : undefined })}
+                label="Solid inside (rock, pillar)"
+                checked={!!(o.solid || o.fill)}
+                onChange={(on) => patch({ solid: on || undefined, fill: undefined })}
               />
-              {o.fill && <FillRow label="Top" fill={o.fill} onChange={(fill) => patch({ fill })} />}
             </>
           )}
         </>
@@ -271,6 +253,8 @@ function ObjectFields({ doc, o, patch }: { doc: MapDoc; o: MapObject; patch: (p:
             </Select>
           </Row>
           <Toggle label="Open" checked={o.open} onChange={(open) => patch({ open })} />
+          <Toggle label="See-through (glass, bars)" checked={!!o.transparent} onChange={(on) => patch({ transparent: on || undefined })} />
+          <Toggle label="Broken" checked={!!o.broken} onChange={(on) => patch({ broken: on || undefined })} />
         </>
       )}
       {o.kind === 'image' && <NumField label="Opacity" value={o.opacity ?? 1} min={0} max={1} step={0.1} onChange={(opacity) => patch({ opacity })} />}
@@ -284,12 +268,19 @@ function ObjectFields({ doc, o, patch }: { doc: MapDoc; o: MapObject; patch: (p:
       )}
       {o.kind === 'light' && (
         <>
-          <UnitField doc={doc} label="Bright" cells={o.bright} onChange={(bright) => patch({ bright })} />
-          <UnitField doc={doc} label="Dim" cells={o.dim} onChange={(dim) => patch({ dim })} />
+          <Row label="Strength" labelClass="w-16">
+            <LevelSlider label="Light strength" value={o.level} onChange={(level) => patch({ level })} className="flex-1" />
+          </Row>
+          <UnitField doc={doc} label="Reach" cells={o.radius} onChange={(radius) => patch({ radius })} />
           <Row label="Color" labelClass="w-16">
             <ColorInput label="Light color" value={o.color} onChange={(color) => patch({ color })} />
           </Row>
         </>
+      )}
+      {o.kind === 'zone' && (
+        <Row label="Light">
+          <LevelSlider label="Light in the zone" value={o.level} onChange={(level) => patch({ level })} className="flex-1" />
+        </Row>
       )}
       <details className="group pt-1">
         <summary className="flex h-6 cursor-pointer list-none items-center text-xs text-fg-subtle select-none hover:text-fg-muted">Position and size</summary>
@@ -328,15 +319,17 @@ function ObjectFields({ doc, o, patch }: { doc: MapDoc; o: MapObject; patch: (p:
   )
 }
 
+const RESIZE_HINT = 'Drag the handles to resize (Shift keeps proportions, Alt resizes from the center), the top dot to rotate.'
 const HINT: Record<MapObjectKind, string> = {
-  room: 'Drag the corners to resize, the top dot to rotate.',
-  area: 'Drag the corners to resize, the top dot to rotate.',
-  wall: 'Drag the white squares to move points and the dots to bend curves (Alt breaks the pair).',
-  path: 'Drag the white squares to move points and the dots to bend curves (Alt breaks the pair).',
-  door: 'Drag its ends to make it wider. Double-click opens and closes it.',
-  image: 'Drag the corners to resize, the top dot to rotate.',
+  room: '',
+  area: RESIZE_HINT,
+  wall: 'Drag the white squares to move points.',
+  path: 'Drag the white squares to move points.',
+  door: 'Drag the door to move it: it snaps to walls and fills corridors. Drag an end to stretch and turn it.',
+  image: RESIZE_HINT,
   label: 'Drag the corners to change the text size.',
-  light: 'Drag the handles on its rings to change how far it shines.',
+  light: 'Drag the handle on its ring to change how far it shines.',
+  zone: RESIZE_HINT,
 }
 
 function TokenFields({ doc, t, patch }: { doc: MapDoc; t: Token; patch: (p: Record<string, unknown>) => void }) {

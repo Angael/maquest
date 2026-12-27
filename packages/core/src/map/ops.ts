@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import { bake, joinPaths, objectRegion, regionShape, worldPoints, type BakeOp } from './geometry'
 import {
-  AMBIENT,
   DiagonalRule,
   Fill,
   Grid,
@@ -10,7 +9,9 @@ import {
   MapObject,
   OBJECT_KINDS,
   Token,
+  Lighting,
   freeMapId,
+  upgradeObject,
   isShaped,
   showLayer,
   type MapObjectKind,
@@ -45,8 +46,12 @@ export const MapOp = z.discriminatedUnion('op', [
   z.object({
     op: z.literal('fog'),
     enabled: z.boolean().optional(),
-    ambient: z.enum(AMBIENT).optional(),
     reset: z.boolean().optional().describe('Forget what players have explored'),
+  }),
+  z.object({
+    op: z.literal('light'),
+    enabled: z.boolean().optional().describe('Simulate light; off = evenly lit'),
+    ambient: z.number().min(0).max(100).optional().describe('Percent where no source or zone reaches: 0 dark, 100 daylight'),
   }),
   z.object({
     op: z.literal('bake'),
@@ -66,6 +71,7 @@ const PREFIX: Record<MapObjectKind, string> = {
   image: 'img',
   label: 'label',
   light: 'light',
+  zone: 'zone',
 }
 
 function zodMessage(e: unknown) {
@@ -106,7 +112,7 @@ function applyOne(doc: MapDoc, op: MapOp): string {
       if (!OBJECT_KINDS.includes(kind)) throw new Error(`object.kind must be one of ${OBJECT_KINDS.join(', ')}`)
       const id = typeof op.object.id === 'string' ? op.object.id : freeMapId(doc, PREFIX[kind])
       if (doc.objects.some((o) => o.id === id) || doc.tokens.some((t) => t.id === id)) throw new Error(`Id ${id} is taken`)
-      const object = MapObject.parse({ x: 0, y: 0, ...op.object, id })
+      const object = MapObject.parse({ x: 0, y: 0, ...upgradeObject(op.object), id })
       checkLayers(doc, object.layers)
       doc.objects.push(object)
       return `added ${object.kind} ${id}`
@@ -115,7 +121,7 @@ function applyOne(doc: MapDoc, op: MapOp): string {
       const token = doc.tokens.findIndex((t) => t.id === op.id)
       if (token >= 0) return applyOne(doc, { op: 'token', id: op.id, set: op.set })
       const i = findObject(doc, op.id)
-      const next = MapObject.parse({ ...doc.objects[i], ...op.set, id: op.id, kind: doc.objects[i].kind })
+      const next = MapObject.parse({ ...doc.objects[i], ...upgradeObject({ ...op.set, kind: doc.objects[i].kind }), id: op.id })
       checkLayers(doc, next.layers)
       doc.objects[i] = next
       return `updated ${op.id}`
@@ -199,9 +205,12 @@ function applyOne(doc: MapDoc, op: MapOp): string {
     }
     case 'fog': {
       if (op.enabled !== undefined) doc.fog.enabled = op.enabled
-      if (op.ambient) doc.fog.ambient = op.ambient
       if (op.reset) doc.fog.explored = []
-      return `fog ${doc.fog.enabled ? 'on' : 'off'}, ambient ${doc.fog.ambient}${op.reset ? ', explored reset' : ''}`
+      return `fog ${doc.fog.enabled ? 'on' : 'off'}${op.reset ? ', explored reset' : ''}`
+    }
+    case 'light': {
+      doc.light = Lighting.parse({ enabled: op.enabled ?? (op.ambient !== undefined || doc.light.enabled), ambient: op.ambient ?? doc.light.ambient })
+      return lightText(doc)
     }
     case 'bake':
       return bakeObjects(doc, op.ids, op.mode)
@@ -251,6 +260,7 @@ export function joinObjects(doc: MapDoc, ids: readonly string[]): string {
 
 // ---------- summaries for agents ----------
 
+const lightText = (doc: MapDoc) => (doc.light.enabled ? `light simulated, ambient ${r1(doc.light.ambient)}%` : 'light off (evenly lit)')
 const r1 = (n: number) => Math.round(n * 100) / 100
 
 function shapeText(o: ShapedObject) {
@@ -271,14 +281,16 @@ export function objectLine(o: MapObject): string {
       what = `${shapeText(o)} ${o.op === 'subtract' ? 'erase' : (o.fill.texture ?? o.fill.color ?? '')}`
       break
     case 'room':
-      what = `${shapeText(o)}${o.op === 'add' ? '' : ` ${o.op}`}${o.light ? ` ${o.light}` : ''}`
+      what = `${shapeText(o)}${o.op === 'add' ? '' : ` ${o.op}`}`
       break
     case 'wall':
+      what = `${shapeText(o)}${o.solid ? ' solid' : ''}`
+      break
     case 'path':
       what = shapeText(o)
       break
     case 'door':
-      what = `${o.variant} w${r1(o.width)} ${o.open ? 'open' : 'closed'}`
+      what = `${o.variant} w${r1(o.width)} ${o.open ? 'open' : 'closed'}${o.transparent ? ' transparent' : ''}${o.broken ? ' broken' : ''}`
       break
     case 'image':
       what = `${o.src} ${r1(o.w)}×${r1(o.h)}`
@@ -287,7 +299,10 @@ export function objectLine(o: MapObject): string {
       what = JSON.stringify(o.text)
       break
     case 'light':
-      what = `bright ${r1(o.bright)} dim ${r1(o.dim)}`
+      what = `radius ${r1(o.radius)} ${r1(o.level)}%`
+      break
+    case 'zone':
+      what = `${shapeText(o)} ${r1(o.level)}%`
       break
   }
   return `${o.id} ${o.kind}${name} ${what} ${at}${layers}`
@@ -298,7 +313,7 @@ export function mapSummary(doc: MapDoc, full = false): string {
   const g = doc.grid
   const lines = [
     `Map ${g.cols}×${g.rows} cells, 1 cell = ${g.unit.amount} ${g.unit.name}, diagonals ${g.diagonal}, grid ${g.show ? 'shown' : 'hidden'}, ${doc.environment ?? 'indoors'}${doc.ink ? ', ink-saving' : ''}`,
-    `Fog ${doc.fog.enabled ? 'on' : 'off'}, ambient ${doc.fog.ambient}, explored ${doc.fog.explored.length} areas`,
+    `Fog ${doc.fog.enabled ? 'on' : 'off'}, ${lightText(doc)}, explored ${doc.fog.explored.length} areas`,
   ]
   if (doc.layers.length)
     lines.push(`Layers: ${doc.layers.map((l) => `${l.id} "${l.name}"${l.group ? ` [group ${l.group}]` : ''} ${l.visible ? 'visible' : 'hidden'}`).join('; ')}`)

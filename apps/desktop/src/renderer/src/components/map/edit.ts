@@ -21,6 +21,7 @@ const PREFIX: Record<MapObjectKind, string> = {
   image: 'img',
   label: 'label',
   light: 'light',
+  zone: 'zone',
 }
 
 export function addObject(doc: MapDoc, input: Record<string, unknown> & { kind: MapObjectKind }, layer: string | null): { doc: MapDoc; id: string } {
@@ -119,4 +120,30 @@ export function reorder(doc: MapDoc, ids: readonly string[], to: 'front' | 'back
 export function withExplored(doc: MapDoc): MapDoc {
   if (!doc.fog.enabled || !doc.tokens.some((t) => t.player)) return doc
   return { ...doc, fog: { ...doc.fog, explored: explore(doc.fog.explored as never, sight(doc).visible) } }
+}
+
+/** Turns the simulation on when the first lamp or zone would otherwise show nothing. */
+export function withLight(doc: MapDoc): MapDoc {
+  if (doc.light.enabled) return doc
+  const lamp = doc.objects.some((o) => o.kind === 'light')
+  // A lamp in broad daylight adds nothing, so its first use also brings the night.
+  return { ...doc, light: { enabled: true, ambient: lamp && doc.light.ambient === 100 ? 15 : doc.light.ambient } }
+}
+
+/**
+ * Whether a key press belongs to the focused control instead of the map. Checkboxes, sliders, color pickers and lists
+ * keep focus after a click, and must not swallow the map's shortcuts. A field counts only while it has unsaved text
+ * for Ctrl shortcuts, so undo works right after a number was changed.
+ */
+export function ownsKey(e: KeyboardEvent): boolean {
+  if (!(e.target instanceof Element)) return false
+  if (e.target.closest('[role="menu"], [role="dialog"], [contenteditable]')) return true
+  const field = e.target.closest('input, textarea, select')
+  if (!field) return false
+  const mod = e.ctrlKey || e.metaKey
+  const history = mod && ['z', 'y'].includes(e.key.toLowerCase())
+  if (field instanceof HTMLInputElement && ['checkbox', 'radio', 'color'].includes(field.type)) return false
+  if (field instanceof HTMLInputElement && field.type === 'range') return e.key.startsWith('Arrow')
+  if (field instanceof HTMLSelectElement) return !mod
+  return !(history && field.hasAttribute('data-saved'))
 }

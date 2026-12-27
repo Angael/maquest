@@ -25,28 +25,29 @@ async function at(page: Page, x: number, y: number) {
   return { x: box.x + (x / 20) * box.width, y: box.y + (y / 12) * box.height }
 }
 
-async function drag(page: Page, from: [number, number], to: [number, number], modifiers: { alt?: boolean } = {}) {
+async function drag(page: Page, from: [number, number], to: [number, number], modifier?: 'Alt' | 'Shift') {
   const a = await at(page, ...from)
   const b = await at(page, ...to)
-  if (modifiers.alt) await page.keyboard.down('Alt')
   await page.mouse.move(a.x, a.y)
   await page.mouse.down()
+  if (modifier) await page.keyboard.down(modifier)
   await page.mouse.move((a.x + b.x) / 2, (a.y + b.y) / 2, { steps: 4 })
   await page.mouse.move(b.x, b.y, { steps: 4 })
   await page.mouse.up()
-  if (modifiers.alt) await page.keyboard.up('Alt')
+  if (modifier) await page.keyboard.up(modifier)
 }
 
 test('a map node opens in the editor, draws rooms, measures and follows agent edits live', async ({ desktop: { page, project } }) => {
   await page.getByRole('button', { name: 'Open map Old Mill' }).click()
   await expect(page.getByRole('img', { name: 'Map' })).toBeVisible()
-  await expect(page.locator('[data-map-viewport] [data-id="hall"]')).toBeAttached()
+  await expect(page.locator('[data-map-viewport] [data-band="rooms"] path').first()).toBeAttached()
 
-  // Room tool: drag a rectangle, Alt-drag cuts a hole.
+  // Carve a room, then build a pillar inside the other one.
   await page.keyboard.press('r')
   await drag(page, [12, 2], [17, 8])
   await expect.poll(() => project.readMap(mapId).objects.filter((o) => o.kind === 'room').length).toBe(2)
-  await drag(page, [3, 4], [5, 6], { alt: true })
+  await page.keyboard.press('w')
+  await drag(page, [3, 4], [5, 6])
   await expect
     .poll(() => project.readMap(mapId).objects.find((o) => o.id === 'hall'))
     .toMatchObject({ op: 'add', shape: { type: 'path', holes: [expect.any(Array)] } })
@@ -111,7 +112,7 @@ test('the Maps view creates outdoor maps inside a single Maps view', async ({ de
   await expect(nav.getByRole('button', { name: 'Maps', exact: true })).toHaveAttribute('aria-current', 'page')
   await expect(nav.getByText(created.title)).toHaveCount(0)
   await page.getByRole('region', { name: 'Maps' }).getByRole('button', { name: 'Old Mill' }).click()
-  await expect(page.locator('[data-map-viewport] [data-id="hall"]')).toBeAttached()
+  await expect(page.locator('[data-map-viewport] [data-band="rooms"] path').first()).toBeAttached()
 })
 
 test('stencil rotates before applying, terrain is brushed and erased, grid drags rescale the drawing', async ({ desktop: { page, project } }) => {
@@ -179,7 +180,7 @@ test('indoor creation starts with carving, the pen leaves walls alone and the ri
 
 test('right click cancels a line, the eraser deletes, handles and fields resize tokens', async ({ desktop: { page, project } }) => {
   await page.getByRole('button', { name: 'Open map Old Mill' }).click()
-  await expect(page.locator('[data-map-viewport] [data-id="hall"]')).toBeAttached()
+  await expect(page.locator('[data-map-viewport] [data-band="rooms"] path').first()).toBeAttached()
 
   // Wall tool: two points, then a right click drops the line.
   await page.keyboard.press('f')
@@ -196,11 +197,16 @@ test('right click cancels a line, the eraser deletes, handles and fields resize 
   await page.waitForTimeout(200)
   expect(project.readMap(mapId).objects.some((o) => o.kind === 'wall')).toBe(false)
 
-  // Eraser: a stroke that starts on a room may erase it.
+  // Eraser: takes things, never the space they stand in.
+  project.editMap(mapId, [{ op: 'add', object: { kind: 'label', id: 'sign', x: 6, y: 6, text: 'Sign' } }])
+  await expect(page.locator('[data-map-viewport] [data-id="sign"]')).toBeAttached()
   await page.keyboard.press('e')
-  const room = await at(page, 6, 6)
-  await page.mouse.click(room.x, room.y)
-  await expect.poll(() => project.readMap(mapId).objects.some((o) => o.id === 'hall')).toBe(false)
+  const sign = await at(page, 6, 5.9)
+  await page.mouse.click(sign.x, sign.y)
+  await expect.poll(() => project.readMap(mapId).objects.map((o) => o.id)).toEqual(['hall'])
+  await page.mouse.click(sign.x, sign.y)
+  await page.waitForTimeout(150)
+  expect(project.readMap(mapId).objects).toHaveLength(1)
 
   // Token: the corner handle resizes it, the size field steps from its value.
   await page.keyboard.press('v')
@@ -224,9 +230,9 @@ test('right click cancels a line, the eraser deletes, handles and fields resize 
 })
 
 test('joined spaces, token kinds, Play, and grabbing things outside the map', async ({ desktop: { page, project } }) => {
-  project.editMap(mapId, [{ op: 'add', object: { kind: 'room', id: 'lost', x: 17, y: 12.6, shape: { type: 'rect', w: 2, h: 1 } } }])
+  project.editMap(mapId, [{ op: 'add', object: { kind: 'label', id: 'lost', x: 17, y: 12.6, text: 'Lost and found' } }])
   await page.getByRole('button', { name: 'Open map Old Mill' }).click()
-  await expect(page.locator('[data-map-viewport] [data-id="hall"]')).toBeAttached()
+  await expect(page.locator('[data-map-viewport] [data-band="rooms"] path').first()).toBeAttached()
 
   await page.keyboard.press('r')
   await drag(page, [9, 4], [12, 7])
@@ -265,10 +271,13 @@ test('joined spaces, token kinds, Play, and grabbing things outside the map', as
   await page.waitForTimeout(200)
   expect(project.readMap(mapId).objects.some((o) => o.kind === 'path')).toBe(false)
 
-  // Something outside the map can still be selected and dragged back in.
+  // Something outside the map can still be selected and dragged back in; space itself cannot be picked.
   await page.keyboard.press('v')
   await drag(page, [17, 12.6], [17, 9.6])
-  await expect.poll(() => project.readMap(mapId).objects.find((o) => o.id === 'lost')?.y).toBe(9.6)
+  await expect.poll(() => project.readMap(mapId).objects.find((o) => o.id === 'lost')?.y).toBeCloseTo(9.6, 1)
+  const floor = await at(page, 6, 6)
+  await page.mouse.click(floor.x, floor.y)
+  await expect(page.locator('[data-map-selection]')).toHaveCount(0)
 
   // Play opens the map as the players see it: no building tools.
   await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Maps', exact: true }).click()
@@ -276,4 +285,131 @@ test('joined spaces, token kinds, Play, and grabbing things outside the map', as
   await expect(page.getByRole('img', { name: 'Map' })).toBeVisible()
   await expect(page.getByRole('group', { name: 'View as' }).getByRole('button', { name: 'Players' })).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByRole('toolbar', { name: 'Build' })).toHaveCount(0)
+})
+
+const doorOf = (project: { readMap: (id: string) => { objects: { kind: string }[] } }) =>
+  project.readMap(mapId).objects.find((o) => o.kind === 'door') as { x: number; y: number; width: number; rotation: number; open: boolean } | undefined
+
+test('a door fills a corridor, moves with the mouse, stretches by one end and has its switches around it', async ({ desktop: { page, project } }) => {
+  await page.getByRole('button', { name: 'Open map Old Mill' }).click()
+  await page.keyboard.press('r')
+  // A corridor that only touches the hall joins it.
+  await drag(page, [10, 5], [16, 7])
+  await expect.poll(() => project.readMap(mapId).objects.length).toBe(1)
+  await page.keyboard.press('d')
+  const spot = await at(page, 13.1, 6.3)
+  await page.mouse.click(spot.x, spot.y)
+  await expect.poll(() => doorOf(project)).toMatchObject({ x: 13, y: 6, width: 1.75, rotation: 90 })
+
+  const menu = page.locator('[data-door-menu]')
+  await menu.getByRole('button', { name: 'Double door' }).click()
+  await menu.getByRole('button', { name: /See-through/ }).click()
+  await menu.getByRole('button', { name: 'Open' }).click()
+  await expect.poll(() => doorOf(project)).toMatchObject({ variant: 'double', transparent: true, open: true })
+  await page.keyboard.press('o')
+  await expect.poll(() => doorOf(project)?.open).toBe(false)
+
+  // Near the mouth of the corridor it snaps into the wall line of the hall.
+  await page.keyboard.press('v')
+  await drag(page, [13, 6], [10.3, 6.1])
+  await expect.poll(() => doorOf(project)).toMatchObject({ x: 10, y: 6, width: 1.75, rotation: 90 })
+
+  // One end moves, the other stays.
+  const end = (await page.locator('[data-handle="door-b"]').boundingBox())!
+  await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2)
+  await page.mouse.down()
+  const to = await at(page, 8, 7)
+  await page.mouse.move(to.x, to.y, { steps: 6 })
+  await page.mouse.up()
+  await expect.poll(() => doorOf(project)!.width).toBeGreaterThan(2)
+  const d = doorOf(project)!
+  const rad = (d.rotation * Math.PI) / 180
+  expect(d.x - (Math.cos(rad) * d.width) / 2).toBeCloseTo(10, 1)
+  expect(d.y - (Math.sin(rad) * d.width) / 2).toBeCloseTo(5.125, 1)
+})
+
+test('undo and tool keys work while a checkbox, slider or saved field has focus', async ({ desktop: { page, project } }) => {
+  await page.getByRole('button', { name: 'Open map Old Mill' }).click()
+  await page.keyboard.press('d')
+  const wall = await at(page, 6.5, 3)
+  await page.mouse.click(wall.x, wall.y)
+  await page.getByRole('checkbox', { name: 'Open' }).check()
+  await expect.poll(() => doorOf(project)?.open).toBe(true)
+  await page.keyboard.press('Control+z')
+  await expect.poll(() => doorOf(project)?.open).toBe(false)
+  await expect(page.getByRole('checkbox', { name: 'Open' })).not.toBeChecked()
+  await page.keyboard.press('Control+Shift+z')
+  await expect.poll(() => doorOf(project)?.open).toBe(true)
+  await page.keyboard.press('Control+z')
+  await page.keyboard.press('Control+z')
+  await expect.poll(() => doorOf(project)).toBeUndefined()
+  // The brush size slider keeps focus, too.
+  await page.keyboard.press('b')
+  await page.getByLabel('Brush size').click()
+  await page.keyboard.press('r')
+  await expect(page.getByRole('button', { name: 'Carve space' })).toHaveAttribute('aria-pressed', 'true')
+  // Two quick drawings and two quick undos end where they started.
+  await drag(page, [12, 2], [14, 4])
+  await drag(page, [16, 2], [18, 4])
+  await page.keyboard.press('Control+z')
+  await page.keyboard.press('Control+z')
+  await expect.poll(() => project.readMap(mapId).objects.length).toBe(1)
+})
+
+test('lamps and room zones light the map in percent, and the simulation turns off', async ({ desktop: { page, project } }) => {
+  await page.getByRole('button', { name: 'Open map Old Mill' }).click()
+  await expect(page.locator('[data-map-viewport] [data-light]')).toHaveCount(0)
+  await page.keyboard.press('l')
+  const lamp = await at(page, 14, 6)
+  await page.mouse.click(lamp.x, lamp.y)
+  await expect.poll(() => project.readMap(mapId).light).toEqual({ enabled: true, ambient: 15 })
+  await expect(page.locator('[data-map-viewport] [data-light]')).toBeAttached()
+  // A click with the zone tool takes the whole room.
+  await page.getByRole('button', { name: 'Light zone' }).click()
+  const inside = await at(page, 7, 7.5)
+  await page.mouse.click(inside.x, inside.y)
+  await expect.poll(() => project.readMap(mapId).objects.find((o) => o.kind === 'zone')).toMatchObject({ x: 6, y: 6, level: 60 })
+  const slider = page.getByRole('slider', { name: 'Ambient light' })
+  await slider.focus()
+  await page.keyboard.press('ArrowRight')
+  await expect.poll(() => project.readMap(mapId).light.ambient).toBe(20)
+  await page.keyboard.press('Control+z')
+  await expect.poll(() => project.readMap(mapId).light.ambient).toBe(15)
+  await page.getByRole('button', { name: 'Simulated light on' }).click()
+  await expect(page.locator('[data-map-viewport] [data-light]')).toHaveCount(0)
+})
+
+test('resizing follows graphics apps: Shift keeps proportions, Alt works from the center; walls are straight lines', async ({ desktop: { page, project } }) => {
+  project.editMap(mapId, [
+    { op: 'add', object: { kind: 'zone', id: 'z', x: 14, y: 6, shape: { type: 'rect', w: 4, h: 2 } } },
+    { op: 'light', enabled: true },
+  ])
+  await page.getByRole('button', { name: 'Open map Old Mill' }).click()
+  await page.keyboard.press('v')
+  const badge = await at(page, 14, 6)
+  await page.mouse.click(badge.x, badge.y)
+  const zone = () => project.readMap(mapId).objects.find((o) => o.id === 'z')
+  await drag(page, [16, 7], [18, 7.5], 'Shift')
+  await expect.poll(zone).toMatchObject({ x: 15, y: 6.5, shape: { w: 6, h: 3 } })
+  await drag(page, [18, 8], [17, 7], 'Alt')
+  await expect.poll(zone).toMatchObject({ x: 15, y: 6.5, shape: { w: 4, h: 1 } })
+  // Pressing Alt while drawing grows the shape from where it started.
+  await page.keyboard.press('r')
+  await drag(page, [14, 10], [16, 11], 'Alt')
+  await expect.poll(() => project.readMap(mapId).objects.find((o) => o.id === 'room1')).toMatchObject({ x: 14, y: 10, shape: { w: 4, h: 2 } })
+  // Dragging the wall tool makes one straight stretch, never a curve.
+  await page.keyboard.press('f')
+  await drag(page, [12, 1], [18, 2])
+  await page.keyboard.press('Enter')
+  const wall = () => project.readMap(mapId).objects.find((o) => o.kind === 'wall')
+  await expect.poll(wall).toMatchObject({
+    shape: {
+      closed: false,
+      points: [
+        { x: 0, y: 0 },
+        { x: 6, y: 1 },
+      ],
+    },
+  })
+  expect(JSON.stringify(wall())).not.toContain('"out"')
 })

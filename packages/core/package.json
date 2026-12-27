@@ -19,6 +19,7 @@
   "dependencies": {
     "@dagrejs/dagre": "^3.1.1",
     "@sindresorhus/transliterate": "^2.3.1",
+    "d3-contour": "^4.0.3",
     "elkjs": "^0.12.0",
     "fastest-levenshtein": "^1.0.16",
     "fflate": "^0.8.3",
@@ -28,6 +29,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/d3-contour": "^3.0.6",
     "@types/node": "^26.6.5",
     "typescript": "^7.0.2"
   }

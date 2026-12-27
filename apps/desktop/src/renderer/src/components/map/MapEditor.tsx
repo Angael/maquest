@@ -10,7 +10,7 @@ import { MapViewport } from './MapViewport'
 import { LayersSection, MapSettingsForm, SelectionPanel } from './MapPanel'
 import { SceneDock, TokenDock, ToolRail, useToolKeys } from './MapToolbar'
 import { moveSnap, useMapUI } from './mapStore'
-import { duplicateIds, moveIds, removeIds, reorder } from './edit'
+import { duplicateIds, moveIds, ownsKey, patchObject, removeIds, reorder, withExplored } from './edit'
 
 /** The map editor view: the map, its tools and a side panel (selection, layers, fog, grid, style). */
 export function MapEditor() {
@@ -64,7 +64,26 @@ export function MapEditor() {
   )
 
   useToolKeys(!!doc)
-  useEditorKeys(doc, commit)
+  /** Undo and redo wait for saves in flight, then show the restored map without waiting for the file watcher. */
+  const travel = useCallback(
+    (direction: 'undo' | 'redo') => {
+      if (!id) return
+      saving.current++
+      queue.current = queue.current
+        .then(async () => {
+          await api[direction]()
+          const restored = await api.readMap(id)
+          queryClient.setQueryData(['map', id], restored)
+          setDoc(restored)
+        })
+        .catch((e: Error) => void toast.error(e.message))
+        .finally(() => {
+          saving.current--
+        })
+    },
+    [id],
+  )
+  useEditorKeys(doc, commit, travel)
 
   const viewMode = useMapUI((s) => s.viewMode)
 
@@ -83,10 +102,8 @@ export function MapEditor() {
         <div className="flex-1" />
         <ViewControls id={id} doc={doc} commit={commit} />
       </div>
-      <div className="pointer-events-none absolute top-15 bottom-16 left-3 flex flex-col">
-        <div className="pointer-events-auto">
-          <ToolRail ink={!!doc.ink} />
-        </div>
+      <div className="pointer-events-none absolute top-15 bottom-16 left-3">
+        <ToolRail ink={!!doc.ink} />
       </div>
       {viewMode === 'gm' && (
         <div className="pointer-events-none absolute top-15 right-3 bottom-16 flex flex-col items-end">
@@ -95,7 +112,7 @@ export function MapEditor() {
       )}
       <div className="pointer-events-none absolute inset-x-3 bottom-3 flex items-end justify-between gap-2">
         <div className="pointer-events-auto shrink-0">
-          <SceneDock doc={doc} commit={commit} />
+          <SceneDock doc={doc} commit={commit} preview={setDoc} />
         </div>
         <div className="pointer-events-auto flex min-w-0 justify-center">
           <TokenDock doc={doc} commit={commit} />
@@ -244,6 +261,7 @@ function ViewControls({ id, doc, commit }: { id: string; doc: MapDoc; commit: (d
           <Menu trigger={<IconButton icon={Download} label="Export as SVG" />}>
             <MenuItem onClick={() => void exportSvg({ tokens: false })}>SVG: map only</MenuItem>
             <MenuItem onClick={() => void exportSvg({ tokens: true })}>SVG: with tokens</MenuItem>
+            {doc.light.enabled && <MenuItem onClick={() => void exportSvg({ tokens: false, lighting: 'player' })}>SVG: with light</MenuItem>}
             <MenuItem onClick={() => void exportSvg({ tokens: true, fog: 'player', lighting: 'player' })}>SVG: as players see it</MenuItem>
             <MenuItem onClick={() => void exportSvg({ tokens: false, grid: false })}>SVG: no grid, no tokens</MenuItem>
           </Menu>
@@ -258,18 +276,20 @@ function Empty({ text }: { text: string }) {
 }
 
 /** Delete, duplicate, nudge, order, select all, undo/redo and Esc while the map view is open. */
-function useEditorKeys(doc: MapDoc | null, commit: (d: MapDoc) => void) {
+function useEditorKeys(doc: MapDoc | null, commit: (d: MapDoc) => void, travel: (direction: 'undo' | 'redo') => void) {
   useEffect(() => {
     const keys = (e: KeyboardEvent) => {
       const d = doc
       if (!d || useUI.getState().view !== 'map') return
-      if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable], [role="menu"], [role="dialog"]')) return
+      if (ownsKey(e)) return
       const { selected, select, set, tool } = useMapUI.getState()
       const mod = e.ctrlKey || e.metaKey
       const key = e.key.toLowerCase()
       if (mod && (key === 'z' || key === 'y')) {
         e.preventDefault()
-        void (key === 'y' || e.shiftKey ? api.redo() : api.undo()).catch((err: Error) => toast.error(err.message))
+        // A focused field would keep showing its old value.
+        if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur()
+        travel(key === 'y' || e.shiftKey ? 'redo' : 'undo')
       } else if (mod && key === 'a') {
         e.preventDefault()
         select([...d.objects.map((o) => o.id), ...d.tokens.map((t) => t.id)])
@@ -291,6 +311,12 @@ function useEditorKeys(doc: MapDoc | null, commit: (d: MapDoc) => void) {
       } else if ((e.key === '[' || e.key === ']') && selected.length) {
         e.preventDefault()
         commit(reorder(d, selected, e.key === ']' ? (e.shiftKey ? 'front' : 'forward') : e.shiftKey ? 'back' : 'backward'))
+      } else if (key === 'o' && !mod && !e.altKey && selected.length) {
+        const doors = d.objects.filter((o) => o.kind === 'door' && selected.includes(o.id))
+        if (!doors.length) return
+        e.preventDefault()
+        const open = !doors.every((o) => o.kind === 'door' && o.open)
+        commit(withExplored(doors.reduce((next, o) => patchObject(next, o.id, { open }), d)))
       } else if (e.key === 'Escape') {
         if (selected.length) select([])
         else if (tool !== 'select') set({ tool: 'select' })
@@ -298,5 +324,5 @@ function useEditorKeys(doc: MapDoc | null, commit: (d: MapDoc) => void) {
     }
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
-  }, [doc, commit])
+  }, [doc, commit, travel])
 }

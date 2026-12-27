@@ -59,7 +59,7 @@ the type icon and small accents only, never for large fills or text bodies.
 - Use Base UI (`@base-ui/react`) for anything with focus management: menus, popovers, tooltips, dialogs. Don't
   hand-roll outside-click / Esc handling.
 - Icon-only buttons must go through `IconButton` (tooltip + aria-label). Put shortcuts in tooltips and menus, not in
-  permanent hint bars.
+  permanent hint bars. A single-letter shortcut also shows as a small letter in the corner of its `IconButton`.
 - Popovers for quick settings/pickers, menus for actions, the inspector for editing. Dialogs only for blocking,
   destructive confirmations.
 

@@ -60,6 +60,8 @@ type MapUI = {
   stroke: { color: string; width: number; texture?: string }
   ruler: RulerMode
   tokenKind: TokenKind
+  /** What the light tool places: a lamp, or a zone with its own base level. */
+  lightKind: 'source' | 'zone'
   viewMode: MapViewMode
   /** Media path the image tool places. */
   image: string | null
@@ -85,11 +87,13 @@ export const useMapUI = create<MapUI>()(
       stroke: { color: '#4a3b2c', width: 0.09 },
       ruler: 'cells',
       tokenKind: 'player',
+      lightKind: 'source',
       viewMode: 'gm',
       image: null,
       selected: [],
       activeLayer: null,
-      setTool: (tool) => set({ tool, selected: [] }),
+      // Back to the pointer keeps what was just placed selected, ready to adjust.
+      setTool: (tool) => set(tool === 'select' ? { tool } : { tool, selected: [] }),
       set: (patch) => set(patch),
       setSnap: (tool, snap) => set((s) => ({ snaps: { ...s.snaps, [tool]: snap } })),
       select: (selected) => set({ selected }),
@@ -110,6 +114,7 @@ export const useMapUI = create<MapUI>()(
 /** The snap step a tool uses (0 for tools that never snap). */
 export function snapOf(tool: string): Snap {
   if (tool === 'solid') return snapOf('room')
+  if (tool === 'zone') return snapOf('light')
   const snaps = useMapUI.getState().snaps
   return tool in snaps ? snaps[tool as SnapTool] : 0
 }
