@@ -58,8 +58,8 @@ feature can continue across conversations and agents. Branch for the first itera
 
 - Curves are flattened to polylines for booleans, walls and vision; rendering keeps real bezier SVG paths where no
   boolean is involved.
-- Booleans use `polygon-clipping` (union / difference / intersection). Non-destructive by default (`op` per object,
-  recomputed live); "Combine" in the editor bakes selected shapes into one path.
+- Booleans use `polygon-clipping` (union / difference / intersection). The renderer evaluates legacy and agent operations
+  in order. Drawing tools bake edits into the affected paths.
 - Vision: ray-cast visibility polygon from each player token against wall segments (room outlines, walls, closed
   doors), clipped to the vision radius; lit areas come from lights' own visibility polygons when ambient is dark.
 
@@ -125,6 +125,13 @@ Phase 1 is implemented on branch `feat/map-maker`. All requirements above have a
 - A right press while dragging with the left button cancels (pointerdown never fires for a second button).
 - The player window is gone: Play in the Maps view opens the map in the Players view in the same window.
 
+### Phase 4 (direct drawing)
+
+- One Maps view. New maps start indoors with Carve space (R) or outdoors with Build solid walls (W). Legacy files default to indoors. Outdoor room geometry stores solid footprints. Labels (T) control visible text.
+- Rectangles, ellipses, polygons and freehand apply immediately. Stencil holds a draft for moving, arrow nudging and rotation (Shift snaps to 15°). Enter applies, Escape cancels. Cuts preserve locked objects and other layers, including shared objects.
+- Sketch notes (P), line walls (F), terrain brush (B) and terrain eraser (A). Shift-click extends a terrain stroke with an arrow preview. Ink-saving mode keeps built-in patterns on white in the editor and exports.
+- Edge handles resize the frame or rescale content and fog for a new cell count. Grid size still specifies export resolution.
+
 ### Known gaps (next candidates)
 
 - No in-editor clipboard (copy/paste between maps); duplicate (Ctrl+D) only.
@@ -154,3 +161,4 @@ Phase 1 is implemented on branch `feat/map-maker`. All requirements above have a
 - 2026-11-18 — Right-click menu in the editor: duplicate, order, open/close a door, delete for the selection; select
   all and fit for the map. Right-click still cancels a line, shape or drag in progress. Map tabs and map cards gained
   menus too (close others/right/all, play, background tab, rename, show file).
+- 2026-12-27 — Reworked map creation, navigation, drawing, terrain, print patterns, wall hatching and grid handles. Added geometry and Electron coverage.

@@ -11,6 +11,11 @@ import {
 } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
+  drawStructure,
+  paintTerrain,
+  regrid,
+  shapeD,
+  type Stamp,
   cellCenter,
   cellOf,
   explore,
@@ -43,7 +48,7 @@ import { addObject, addToken, duplicateIds, moveIds, patchObject, removeIds, reo
 import { ArrowDown, ArrowUp, BoxSelect, BringToFront, CopyPlus, DoorOpen, Layers, Maximize, SendToBack, Trash2 } from 'lucide-react'
 import { openContextMenu } from '../ContextMenu'
 import { useRightDragPan } from '../../lib/rightDragPan'
-import { MenuItem, MenuLabel, MenuSeparator, MenuSub } from '../ui'
+import { Button, floating, cn, MenuItem, MenuLabel, MenuSeparator, MenuSub } from '../ui'
 
 type View = { x: number; y: number; s: number }
 
@@ -53,6 +58,8 @@ type Gesture =
   | { type: 'rotate'; id: string; base: MapDoc }
   | { type: 'resize'; id: string; corner: number; base: MapDoc }
   | { type: 'vertex'; id: string; index: number; part: 'pt' | 'in' | 'out'; base: MapDoc }
+  | { type: 'stencil'; start: Point; base: Stamp; rotate: boolean }
+  | { type: 'edge'; field: 'rows' | 'cols' | 'density'; start: Point }
   | { type: 'shape'; start: Point }
   | { type: 'freehand'; points: Point[] }
   | { type: 'pen'; index: number }
@@ -65,11 +72,10 @@ type Gesture =
 /** What a ring handle on the map changes. */
 type RadiusField = 'size' | 'vision' | 'darkvision' | 'bright' | 'dim'
 
-type Pen = { kind: 'room' | 'area' | 'wall' | 'path'; points: PathPoint[] }
+type Pen = { kind: 'room' | 'solid' | 'wall'; points: PathPoint[] }
 type Ruler = { mode: 'line' | 'cells'; start: Point; end: Point; cells: Pair[] }
 
 const ACCENT = 'var(--color-accent)'
-const PEN_KINDS = { room: 'room', area: 'area', wall: 'wall', path: 'path' } as const
 
 export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next: MapDoc) => void; mapId: string }) {
   const host = useRef<HTMLDivElement>(null)
@@ -90,8 +96,8 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
     useShallow((s) => ({
       tool: s.tool,
       shape: s.shape,
-      op: s.op,
-      roomOp: s.roomOp,
+      brushWidth: s.brushWidth,
+      cutter: s.cutter,
       tokenKind: s.tokenKind,
       fill: s.fill,
       stroke: s.stroke,
@@ -104,6 +110,24 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
   )
   const select = useMapUI((s) => s.select)
   const shown = preview ?? doc
+  const [adjustingDensity, setAdjustingDensity] = useState(false)
+  const [stamp, setStamp] = useState<Stamp | null>(null)
+  const [anchor, setAnchor] = useState<Point | null>(null)
+  const [shift, setShift] = useState(false)
+  const terrain = ui.tool === 'brush' || ui.tool === 'wipe'
+  const draw = useCallback(
+    (shape: Stamp, alt = false) => {
+      const state = useMapUI.getState()
+      if (state.cutter && !stamp) {
+        setStamp(shape)
+        return
+      }
+      commit(drawStructure(doc, shape, (state.tool === 'solid') !== alt, state.activeLayer))
+      setStamp(null)
+      select([])
+    },
+    [doc, commit, select, stamp],
+  )
 
   const scene = useMemo(
     () =>
@@ -125,11 +149,11 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
     const r = host.current?.getBoundingClientRect()
     if (!r?.width) return
     // Keep clear of the floating toolbars: the top bar and the tool rail on the left.
-    const top = 60
-    const left = 64
-    const w = r.width - left - 24
-    const h = r.height - top - 24
-    const s = Math.min(w / doc.grid.cols, h / doc.grid.rows)
+    const top = 112
+    const left = 110
+    const w = r.width - left - 80
+    const h = r.height - top - 100
+    const s = Math.max(0.1, Math.min(w / doc.grid.cols, h / doc.grid.rows))
     setView({ s, x: left + (w - doc.grid.cols * s) / 2, y: top + (h - doc.grid.rows * s) / 2 })
   }, [doc.grid.cols, doc.grid.rows])
   useEffect(() => {
@@ -141,7 +165,8 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
     return () => window.removeEventListener('maquest:map-fit', listener)
   }, [fit])
 
-  const v = view ?? { x: 0, y: 0, s: 30 }
+  const initial = view ?? { x: 0, y: 0, s: 30 }
+  const v = adjustingDensity ? { ...initial, s: (initial.s * doc.grid.cols) / shown.grid.cols } : initial
   const px = (n: number) => n / v.s
   const toMap = (e: { clientX: number; clientY: number }): Point => {
     const r = host.current!.getBoundingClientRect()
@@ -191,7 +216,7 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
     (closed: boolean) => {
       if (!pen) return
       const pts = pen.points
-      const needsClosed = pen.kind === 'room' || pen.kind === 'area'
+      const needsClosed = pen.kind !== 'wall'
       const close = closed || needsClosed
       if (pts.length < (close ? 3 : 2)) {
         setPen(null)
@@ -201,20 +226,15 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
       const shape = { type: 'path' as const, closed: close, points: pts.map((p) => ({ ...p, x: p.x - o.x, y: p.y - o.y })) }
       const st = useMapUI.getState()
       const base = { x: o.x, y: o.y, shape }
-      const input =
-        pen.kind === 'room'
-          ? { kind: 'room' as const, ...base, op: st.roomOp, light: st.roomLight ?? undefined }
-          : pen.kind === 'area'
-            ? { kind: 'area' as const, ...base, op: st.op, fill: st.fill }
-            : pen.kind === 'wall'
-              ? { kind: 'wall' as const, ...base }
-              : { kind: 'path' as const, ...base, stroke: st.stroke }
-      const r = addObject(doc, input, st.activeLayer)
-      commit(r.doc)
-      select([r.id])
+      if (needsClosed) draw(centerStamp(base))
+      else {
+        const r = addObject(doc, { kind: 'wall', ...base }, st.activeLayer)
+        commit(r.doc)
+        select([r.id])
+      }
       setPen(null)
     },
-    [pen, doc, commit, select],
+    [pen, doc, commit, select, draw],
   )
 
   // Keys that belong to the viewport's in-progress drawing.
@@ -222,10 +242,23 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable]')) return
       if (e.key === ' ' && !e.repeat) setSpacePan(true)
-      if (pen && e.key === 'Enter') {
+      if (e.key === 'Shift') setShift(true)
+      if (stamp && e.key.startsWith('Arrow')) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        const amount = e.shiftKey ? 0.1 : 1
+        setStamp({
+          ...stamp,
+          x: stamp.x + (e.key === 'ArrowRight' ? amount : e.key === 'ArrowLeft' ? -amount : 0),
+          y: stamp.y + (e.key === 'ArrowDown' ? amount : e.key === 'ArrowUp' ? -amount : 0),
+        })
+      } else if (stamp && e.key === 'Enter') {
+        e.preventDefault()
+        draw(stamp)
+      } else if (pen && e.key === 'Enter') {
         e.preventDefault()
         finishPen(false)
-      } else if (e.key === 'Escape' && (pen || ruler || gesture.current)) {
+      } else if (e.key === 'Escape' && (stamp || pen || ruler || gesture.current)) {
         e.preventDefault()
         e.stopImmediatePropagation()
         cancelRef.current()
@@ -235,20 +268,25 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
         setPen((p) => (p && p.points.length > 1 ? { ...p, points: p.points.slice(0, -1) } : null))
       }
     }
-    const onUp = (e: KeyboardEvent) => e.key === ' ' && setSpacePan(false)
+    const onUp = (e: KeyboardEvent) => {
+      if (e.key === ' ') setSpacePan(false)
+      if (e.key === 'Shift') setShift(false)
+    }
     window.addEventListener('keydown', onKey, true)
     window.addEventListener('keyup', onUp)
     return () => {
       window.removeEventListener('keydown', onKey, true)
       window.removeEventListener('keyup', onUp)
     }
-  }, [pen, ruler, finishPen])
+  }, [pen, ruler, finishPen, stamp, draw])
 
   // A different tool drops what the old one was drawing.
   useEffect(
     () =>
       useMapUI.subscribe((state, prev) => {
-        if (state.tool === prev.tool) return
+        if (state.tool === prev.tool && state.cutter === prev.cutter && state.shape === prev.shape) return
+        cancelRef.current()
+        setAnchor(null)
         setPen(null)
         setDrawing(null)
         if (state.tool !== 'ruler') setRuler(null)
@@ -269,7 +307,9 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
 
   /** Drops whatever is being drawn or dragged (right click, Esc): nothing is saved. */
   const cancel = () => {
-    const had = !!(gesture.current || pen || ruler)
+    const had = !!(gesture.current || pen || ruler || stamp)
+    setStamp(null)
+    setAdjustingDensity(false)
     gesture.current = null
     setPen(null)
     setPreview(null)
@@ -313,6 +353,10 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
       gesture.current = { type: 'pan', start: { x: e.clientX, y: e.clientY }, view: v }
       return
     }
+    if (stamp) {
+      gesture.current = { type: 'stencil', start: p, base: stamp, rotate: !!target?.closest('[data-stamp-rotate]') }
+      return
+    }
     const handle = target?.closest('[data-handle]')?.getAttribute('data-handle')
     const handleOwner = selectedObject ?? selectedToken
     if (handle && handleOwner) {
@@ -344,8 +388,8 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
         return
       }
       case 'room':
-      case 'area':
-        if (ui.shape === 'polygon') return penDown(PEN_KINDS[tool], snapPoint(p, s))
+      case 'solid':
+        if (ui.shape === 'polygon') return penDown(tool, snapPoint(p, s))
         if (ui.shape === 'freehand') {
           gesture.current = { type: 'freehand', points: [p] }
           setStroke([p])
@@ -355,12 +399,15 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
         setDrawing({ a: snapPoint(p, s), b: snapPoint(p, s) })
         return
       case 'wall':
-      case 'path':
-        return penDown(PEN_KINDS[tool], snapPoint(p, s))
-      case 'brush':
-        gesture.current = { type: 'freehand', points: [p] }
-        setStroke([p])
+        return penDown(tool, snapPoint(p, s))
+      case 'note':
+      case 'wipe':
+      case 'brush': {
+        const points = e.shiftKey && anchor && terrain ? [anchor, p] : [p]
+        gesture.current = { type: 'freehand', points }
+        setStroke(points)
         return
+      }
       case 'door': {
         const at = doorSpot(p, s)
         const r = addObject(doc, { kind: 'door', ...at }, ui.activeLayer)
@@ -463,6 +510,7 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
     }
     const p = toMap(e)
     setCursor(p)
+    setShift(e.shiftKey)
     const g = gesture.current
     if (!g) {
       if (tool === 'eraser') setEraseHover(hitAt(e.clientX, e.clientY, true))
@@ -563,8 +611,34 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
         setPreview(replace(g.base, { ...o, shape: { ...o.shape, points } }))
         return
       }
+      case 'edge': {
+        const field = g.field
+        const delta = field === 'rows' ? e.clientY - g.start.y : e.clientX - g.start.x
+        const value = Math.round((field === 'rows' ? doc.grid.rows : doc.grid.cols) + delta / (field === 'density' ? 8 : initial.s))
+        const n = Math.max(1, Math.min(500, value))
+        setPreview(field === 'density' ? regrid(doc, n) : { ...doc, grid: { ...doc.grid, [field]: n } })
+        return
+      }
+      case 'stencil': {
+        const { base, start } = g
+        if (g.rotate) {
+          const angle = ((Math.atan2(p.y - base.y, p.x - base.x) - Math.atan2(start.y - base.y, start.x - base.x)) * 180) / Math.PI
+          setStamp({ ...base, rotation: snapTo(base.rotation + angle, e.shiftKey ? 15 : 1) })
+        } else setStamp({ ...base, x: base.x + snapTo(p.x - start.x, s), y: base.y + snapTo(p.y - start.y, s) })
+        return
+      }
       case 'shape':
-        setDrawing({ a: g.start, b: snapPoint(p, s) })
+        {
+          const b = snapPoint(p, s)
+          if (e.shiftKey) {
+            const dx = b.x - g.start.x,
+              dy = b.y - g.start.y
+            const length = Math.max(Math.abs(dx), Math.abs(dy))
+            b.x = g.start.x + (Math.sign(dx) || 1) * length
+            b.y = g.start.y + (Math.sign(dy) || 1) * length
+          }
+          setDrawing({ a: g.start, b })
+        }
         return
       case 'freehand':
         g.points.push(p)
@@ -591,6 +665,7 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
 
   const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
     const g = gesture.current
+    setAdjustingDensity(false)
     gesture.current = null
     if (!g) return
     const st = useMapUI.getState()
@@ -613,6 +688,7 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
         commit(next.tokens.some((x) => x.id === g.id && x.player) ? withExplored(next) : next)
         break
       }
+      case 'edge':
       case 'rotate':
       case 'resize':
       case 'vertex':
@@ -629,46 +705,29 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
         if (w < 0.1 || h < 0.1) break
         const center = { x: a.x + (Math.sign(b.x - a.x) * w) / 2, y: a.y + (Math.sign(b.y - a.y) * h) / 2 }
         const shape = st.shape === 'ellipse' ? { type: 'ellipse' as const, rx: w / 2, ry: h / 2 } : { type: 'rect' as const, w, h }
-        const r = addObject(
-          doc,
-          ui.tool === 'room'
-            ? { kind: 'room', ...center, shape, op: altOp(st.roomOp, e.altKey), light: st.roomLight ?? undefined }
-            : { kind: 'area', ...center, shape, op: altOp(st.op, e.altKey), fill: st.fill },
-          st.activeLayer,
-        )
-        commit(r.doc)
-        select([r.id])
+        draw({ ...center, shape, rotation: 0 }, e.altKey)
         break
       }
       case 'freehand': {
         setStroke(null)
-        const pts = simplify(g.points, Math.max(0.03, px(1.5)))
-        if (pts.length < 2) break
-        const o = pts[0]
-        const points = pts.map((q) => ({ x: Math.round((q.x - o.x) * 100) / 100, y: Math.round((q.y - o.y) * 100) / 100 }))
-        const r =
-          ui.tool === 'brush'
-            ? addObject(doc, { kind: 'path', x: o.x, y: o.y, shape: { type: 'path', points, closed: false }, stroke: st.stroke }, st.activeLayer)
-            : points.length >= 3
-              ? addObject(
-                  doc,
-                  ui.tool === 'room'
-                    ? {
-                        kind: 'room',
-                        x: o.x,
-                        y: o.y,
-                        shape: { type: 'path', points, closed: true },
-                        op: altOp(st.roomOp, e.altKey),
-                        light: st.roomLight ?? undefined,
-                      }
-                    : { kind: 'area', x: o.x, y: o.y, shape: { type: 'path', points, closed: true }, op: altOp(st.op, e.altKey), fill: st.fill },
-                  st.activeLayer,
-                )
-              : null
-        if (r) {
-          commit(r.doc)
-          if (ui.tool !== 'brush') select([r.id])
+        const pts = simplify(g.points, Math.max(0.025, px(1)))
+        if (terrain) {
+          commit(paintTerrain(doc, pts, ui.brushWidth, ui.tool === 'wipe' ? null : ui.fill, ui.activeLayer))
+          setAnchor(pts.at(-1) ?? null)
+          break
         }
+        const o = pts[0]
+        const points = pts.map((q) => ({ x: q.x - o.x, y: q.y - o.y }))
+        if (ui.tool === 'note') {
+          if (points.length === 1) points.push({ x: 0.001, y: 0 })
+          commit(
+            addObject(
+              doc,
+              { kind: 'path', x: o.x, y: o.y, shape: { type: 'path', points, closed: false }, stroke: { width: st.stroke.width, color: st.stroke.color } },
+              st.activeLayer,
+            ).doc,
+          )
+        } else if (points.length >= 3) draw(centerStamp({ x: o.x, y: o.y, shape: { type: 'path', points, closed: true } }), e.altKey)
         break
       }
       case 'marquee': {
@@ -714,6 +773,9 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
     select(ids)
   }
 
+  const right = v.x + shown.grid.cols * v.s,
+    bottom = v.y + shown.grid.rows * v.s
+  const rotateY = stamp ? localBox({ ...stamp, kind: 'room', op: 'add', id: '', layers: [] }).y - px(26) : 0
   const cursorStyle = tool === 'pan' ? 'grab' : tool === 'select' ? 'default' : tool === 'eraser' ? (eraseHover ? 'pointer' : 'cell') : 'crosshair'
 
   return (
@@ -732,6 +794,7 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
         }
       }}
       onPointerMove={onPointerMove}
+      onPointerCancel={cancel}
       onPointerUp={onPointerUp}
       onPointerLeave={() => {
         setCursor(null)
@@ -752,9 +815,9 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
         <svg className="absolute inset-0 h-full w-full" role="img" aria-label="Map">
           <g transform={`translate(${v.x} ${v.y}) scale(${v.s})`}>
             {/* Map frame shadow so the map edge reads against the app background. */}
-            <rect width={doc.grid.cols} height={doc.grid.rows} fill="none" stroke="black" strokeOpacity={0.5} strokeWidth={px(1)} />
+            <rect width={shown.grid.cols} height={shown.grid.rows} fill="none" stroke="black" strokeOpacity={0.5} strokeWidth={px(1)} />
             {content}
-            {ui.viewMode === 'gm' && <Outside cols={doc.grid.cols} rows={doc.grid.rows} />}
+            {ui.viewMode === 'gm' && <Outside cols={shown.grid.cols} rows={shown.grid.rows} />}
             <Overlays
               doc={shown}
               px={px}
@@ -764,14 +827,112 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
               eraseHover={tool === 'eraser' ? eraseHover : null}
               pen={pen}
               cursor={cursor}
-              drawing={drawing && { ...drawing, ellipse: ui.shape === 'ellipse', subtract: (ui.tool === 'room' ? ui.roomOp : ui.op) === 'subtract' }}
-              stroke={stroke && { points: stroke, brush: ui.tool === 'brush', width: ui.stroke.width }}
+              drawing={drawing && { ...drawing, ellipse: ui.shape === 'ellipse', subtract: ui.tool === 'solid' }}
+              stroke={stroke && { points: stroke, brush: terrain || ui.tool === 'note', width: terrain ? ui.brushWidth : ui.stroke.width }}
               marquee={marquee}
               ruler={ruler}
               doorGhost={tool === 'door' && cursor ? doorSpot(cursor, snapOf('door')) : null}
             />
+            {drawing && (
+              <g transform={`translate(${drawing.b.x} ${drawing.b.y}) scale(${px(1)})`} pointerEvents="none">
+                <rect x={10} y={-32} width={90} height={24} rx={6} fill="var(--color-panel)" />
+                <text x={55} y={-16} fill="var(--color-fg)" className="text-xs tabular" textAnchor="middle">
+                  {Number(Math.abs(drawing.a.x - drawing.b.x).toFixed(1))} × {Number(Math.abs(drawing.a.y - drawing.b.y).toFixed(1))}
+                </text>
+              </g>
+            )}
+            {stamp && (
+              <g transform={transformOf(stamp)} data-stencil="">
+                <path
+                  d={shapeD(stamp.shape)}
+                  stroke={ACCENT}
+                  strokeWidth={px(2)}
+                  strokeDasharray={px(6) + ' ' + px(4)}
+                  fill={ACCENT}
+                  fillOpacity={0.15}
+                  style={{ cursor: 'move' }}
+                />
+                <path d={`M0 ${rotateY}v${px(26)}`} stroke={ACCENT} strokeWidth={px(2)} />
+                <circle data-stamp-rotate="" cy={rotateY} r={px(9)} fill="var(--color-panel)" stroke={ACCENT} strokeWidth={px(2)} style={{ cursor: 'grab' }} />
+              </g>
+            )}
+            {terrain && cursor && (
+              <g pointerEvents="none">
+                <circle cx={cursor.x} cy={cursor.y} r={ui.brushWidth / 2} fill="none" stroke="var(--color-panel)" strokeWidth={px(2)} />
+                <circle cx={cursor.x} cy={cursor.y} r={ui.brushWidth / 2} fill="none" stroke={ACCENT} strokeWidth={px(1)} />
+                {shift && anchor && !stroke && (
+                  <g
+                    data-brush-guide=""
+                    transform={`translate(${anchor.x} ${anchor.y}) rotate(${(Math.atan2(cursor.y - anchor.y, cursor.x - anchor.x) * 180) / Math.PI})`}
+                  >
+                    <path
+                      d={`M0 0H${Math.hypot(cursor.x - anchor.x, cursor.y - anchor.y)}`}
+                      stroke={ACCENT}
+                      strokeWidth={ui.brushWidth}
+                      strokeOpacity={0.3}
+                      strokeLinecap="round"
+                    />
+                    <path
+                      d={`M0 0H${Math.hypot(cursor.x - anchor.x, cursor.y - anchor.y)}l${px(-9)} ${px(-6)}m0 ${px(12)}l${px(9)} ${px(-6)}`}
+                      fill="none"
+                      stroke={ACCENT}
+                      strokeWidth={px(2)}
+                    />
+                  </g>
+                )}
+              </g>
+            )}
           </g>
         </svg>
+      )}
+      {view &&
+        ui.viewMode === 'gm' &&
+        !stamp &&
+        (
+          [
+            ['cols', 'Map width', right + 6, (v.y + bottom) / 2, `↔ ${shown.grid.cols}`],
+            ['rows', 'Map height', (v.x + right) / 2 - 25, bottom + 6, `↕ ${shown.grid.rows}`],
+            ['density', 'Grid density', Math.max(v.x, right - 104), bottom + (right - v.x < 270 ? 38 : 6), `Grid · ${shown.grid.cols} × ${shown.grid.rows}`],
+          ] as const
+        ).map(([field, label, left, top, text]) => (
+          <button
+            type="button"
+            key={field}
+            aria-label={label}
+            title={label + ' · Drag or use arrow keys'}
+            className={cn(
+              floating,
+              'absolute h-7 px-2 tabular text-xs text-fg-muted hover:text-accent-text focus-visible:outline-accent',
+              field === 'rows' ? 'cursor-ns-resize' : 'cursor-ew-resize',
+            )}
+            style={{ left, top }}
+            onPointerDown={(e) => {
+              e.stopPropagation()
+              if (e.button !== 0) return
+              host.current?.setPointerCapture(e.pointerId)
+              setAdjustingDensity(field === 'density')
+              gesture.current = { type: 'edge', field, start: { x: e.clientX, y: e.clientY } }
+            }}
+            onKeyDown={(e) => {
+              if (!e.key.startsWith('Arrow')) return
+              e.preventDefault()
+              e.stopPropagation()
+              const amount = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : -1
+              if (field === 'density') commit(regrid(doc, doc.grid.cols + amount))
+              else commit({ ...doc, grid: { ...doc.grid, [field]: Math.min(500, Math.max(1, doc.grid[field] + amount)) } })
+            }}
+          >
+            {text}
+          </button>
+        ))}
+      {stamp && (
+        <div className={cn(floating, 'absolute bottom-16 left-1/2 -translate-x-1/2 flex items-center gap-2 p-1.5')} onPointerDown={(e) => e.stopPropagation()}>
+          <span className="px-2 text-xs tabular text-fg-muted">Drag to move · {stamp.rotation}°</span>
+          <Button onClick={cancel}>Cancel</Button>
+          <Button variant="primary" onClick={() => draw(stamp)}>
+            Apply
+          </Button>
+        </div>
       )}
     </div>
   )
@@ -781,10 +942,11 @@ const flip = (base: number, e: { ctrlKey: boolean; metaKey: boolean }) => (e.ctr
 /** A tool's snap step; Ctrl flips snapping off (or on, for tools that place freely). */
 const step = (t: string, e: { ctrlKey: boolean; metaKey: boolean }) => flip(snapOf(t), e)
 
-/** Alt flips adding and subtracting while drawing (a separate room becomes a cut). */
-function altOp<T extends 'add' | 'subtract' | 'separate'>(op: T, alt: boolean): T | 'add' | 'subtract' {
-  if (!alt) return op
-  return op === 'subtract' ? 'add' : 'subtract'
+function centerStamp(input: Point & { shape: Extract<Stamp['shape'], { type: 'path' }> }): Stamp {
+  const box = localBox({ ...input, id: '', kind: 'room', op: 'add', rotation: 0, layers: [] })
+  const x = box.x + box.w / 2,
+    y = box.y + box.h / 2
+  return { x: input.x + x, y: input.y + y, rotation: 0, shape: { ...input.shape, points: input.shape.points.map((p) => ({ ...p, x: p.x - x, y: p.y - y })) } }
 }
 
 /** Rooms and areas cover the map; the eraser only takes them when the stroke starts on one. */
@@ -1066,11 +1228,22 @@ function Overlays({ doc, px, selected, selectedObject, selectedToken, eraseHover
           const y = Math.min(drawing.a.y, drawing.b.y)
           const w = Math.abs(drawing.b.x - drawing.a.x)
           const h = Math.abs(drawing.b.y - drawing.a.y)
-          const color = drawing.subtract ? '#c2410c' : ACCENT
+          const color = drawing.subtract ? 'var(--color-danger)' : ACCENT
           return drawing.ellipse ? (
-            <ellipse cx={x + w / 2} cy={y + h / 2} rx={w / 2} ry={h / 2} fill="none" stroke={color} strokeDasharray="5 3" {...thin} pointerEvents="none" />
+            <ellipse
+              cx={x + w / 2}
+              cy={y + h / 2}
+              rx={w / 2}
+              ry={h / 2}
+              fill={color}
+              fillOpacity={0.15}
+              stroke={color}
+              strokeDasharray="5 3"
+              {...thin}
+              pointerEvents="none"
+            />
           ) : (
-            <rect x={x} y={y} width={w} height={h} fill="none" stroke={color} strokeDasharray="5 3" {...thin} pointerEvents="none" />
+            <rect x={x} y={y} width={w} height={h} fill={color} fillOpacity={0.15} stroke={color} strokeDasharray="5 3" {...thin} pointerEvents="none" />
           )
         })()}
       {stroke && (

@@ -1,8 +1,23 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import type { BoolOp, Fill, LightLevel, MapDoc, RoomOp } from '@maquest/core/map'
+import type { Fill, MapDoc } from '@maquest/core/map'
 
-export type MapTool = 'select' | 'pan' | 'room' | 'area' | 'wall' | 'path' | 'brush' | 'door' | 'image' | 'label' | 'light' | 'token' | 'ruler' | 'eraser'
+export type MapTool =
+  | 'select'
+  | 'pan'
+  | 'room'
+  | 'solid'
+  | 'wall'
+  | 'note'
+  | 'wipe'
+  | 'brush'
+  | 'door'
+  | 'image'
+  | 'label'
+  | 'light'
+  | 'token'
+  | 'ruler'
+  | 'eraser'
 export type ShapeKind = 'rect' | 'ellipse' | 'polygon' | 'freehand'
 export type RulerMode = 'line' | 'cells'
 /** gm: everything visible, fog see-through. player: what the players see. */
@@ -33,14 +48,10 @@ export const SNAP_DEFAULTS: Record<SnapTool, Snap> = {
 
 type MapUI = {
   tool: MapTool
-  /** Shape drawn by the room and area tools. */
+  /** Shape used to carve space or build solid walls. */
   shape: ShapeKind
-  /** How new paint areas combine (Alt flips it while drawing). */
-  op: BoolOp
-  /** How new rooms combine: merge, cut, or keep their own walls (Alt flips add/subtract while drawing). */
-  roomOp: RoomOp
-  /** Light inside new rooms (null = the map's ambient light). */
-  roomLight: LightLevel | null
+  cutter: boolean
+  brushWidth: number
   /** Snap step per tool. */
   snaps: Record<SnapTool, Snap>
   /** Paint for new areas. */
@@ -67,25 +78,26 @@ export const useMapUI = create<MapUI>()(
     (set) => ({
       tool: 'select',
       shape: 'rect',
-      op: 'add',
-      roomOp: 'add',
-      roomLight: null,
+      cutter: false,
+      brushWidth: 1.5,
       snaps: SNAP_DEFAULTS,
       fill: { texture: 'grass' },
-      stroke: { color: '#4a3b2c', width: 0.3 },
+      stroke: { color: '#4a3b2c', width: 0.09 },
       ruler: 'cells',
       tokenKind: 'player',
       viewMode: 'gm',
       image: null,
       selected: [],
       activeLayer: null,
-      setTool: (tool) => set({ tool }),
+      setTool: (tool) => set({ tool, selected: [] }),
       set: (patch) => set(patch),
       setSnap: (tool, snap) => set((s) => ({ snaps: { ...s.snaps, [tool]: snap } })),
       select: (selected) => set({ selected }),
     }),
     {
       name: 'maquest-map-ui',
+      version: 1,
+      migrate: (state) => ({ ...(state as MapUI), tool: 'select', selected: [] }),
       // Older versions stored one `snap` for every tool; new tools get their default snap.
       merge: (persisted, current) => {
         const { snap: _old, panel: _panel, ...p } = (persisted ?? {}) as Partial<MapUI> & { snap?: unknown; panel?: unknown }
@@ -97,6 +109,7 @@ export const useMapUI = create<MapUI>()(
 
 /** The snap step a tool uses (0 for tools that never snap). */
 export function snapOf(tool: string): Snap {
+  if (tool === 'solid') return snapOf('room')
   const snaps = useMapUI.getState().snaps
   return tool in snaps ? snaps[tool as SnapTool] : 0
 }

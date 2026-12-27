@@ -4,7 +4,7 @@ import { create as createStore } from 'zustand'
 import type { NodeType, OutlineNode, Status, StoryNode } from '@maquest/core/schema'
 import { NODE_DRAG_TYPE, useCreateNode, useRevealNode } from '../lib/actions'
 import { api } from '../lib/api'
-import { queryClient, useAction, useNodes, useOutline } from '../lib/queries'
+import { useAction, useNodes, useOutline } from '../lib/queries'
 import { useUI } from '../lib/store'
 import { useTypes, type TypeStyle } from '../lib/styles'
 import { IconButton, MenuItem, MenuSeparator, cn } from './ui'
@@ -169,7 +169,7 @@ const Row = memo(function Row({
       onAuxClick={(event) => {
         if (event.button !== 1) return
         event.preventDefault()
-        if (type === 'map') useUI.getState().openMap(id, true)
+        if (type === 'map') useUI.getState().openMap(id)
         else openNodeTab(id)
       }}
       onKeyDown={(event) => {
@@ -341,18 +341,11 @@ export function Sidebar() {
   const actions = useMemo<Actions>(
     () => ({
       focus: (id) => {
-        // Maps open in their own tab.
         if (latest.current.byType.get('map')?.some((n) => n.id === id)) return useUI.getState().openMap(id)
         if (useUI.getState().view === 'canvas') latest.current.reveal(id)
         else latest.current.select({ kind: 'node', id })
       },
-      create: (type, parent) =>
-        void (type === 'map'
-          ? api.createMap('New map').then(async (n) => {
-              await queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'app' })
-              useUI.getState().openMap(n.id)
-            })
-          : latest.current.create(type, { parent })),
+      create: (type, parent) => void (type === 'map' ? useUI.setState({ newMapTitle: 'New map' }) : latest.current.create(type, { parent })),
       /** Drag-and-drop within a section: rewrites the order of that type's nodes. */
       move: (type, target, dragged, after) => {
         const ids = (latest.current.byType.get(type) ?? []).map((n) => n.id).filter((id) => id !== dragged)

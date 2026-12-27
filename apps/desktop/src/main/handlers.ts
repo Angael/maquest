@@ -456,7 +456,14 @@ export const handlers = {
   saveMap: (id: string, doc: MapDoc) => history.record(p(), () => p().writeMap(id, doc)),
   editMap: (id: string, ops: MapOp[]) => history.record(p(), () => p().editMap(id, ops).doc),
   /** A new map node (project map defaults applied); it is not placed on any board. */
-  createMap: (title: string) => history.record(p(), () => p().createNode({ type: 'map', title })),
+  createMap: (title: string, environment: 'indoors' | 'outdoors') =>
+    history.record(p(), () => {
+      const project = p()
+      const node = project.createNode({ type: 'map', title })
+      const doc = project.readMap(node.id)
+      project.writeMap(node.id, { ...doc, environment })
+      return node
+    }),
   /** Copies a map node and its document under a new title; what players explored is kept. */
   duplicateMap: (id: string, title: string) =>
     history.record(p(), () => {

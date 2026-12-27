@@ -333,7 +333,7 @@ function SnippetText({ snippet }: { snippet: Snippet }) {
 
 const refresh = () => queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'app' })
 
-/** Creates a node named after the query where it can be seen: ideas in the backlog, maps in their tab, the rest on the canvas. */
+/** Creates a node named after the query where it can be seen: ideas in the backlog, maps in the editor, the rest on the canvas. */
 function useCreateFromPalette() {
   const createOnCanvas = useCreateNode()
   return async (type: string, title?: string) => {
@@ -347,9 +347,7 @@ function useCreateFromPalette() {
         return
       }
       if (type === 'map') {
-        const node = await api.createMap(title || 'New map')
-        await refresh()
-        ui.openMap(node.id)
+        useUI.setState({ newMapTitle: title || 'New map' })
         return
       }
       // New scenes and chapters go into the selected chapter or story (or next to the selected one).

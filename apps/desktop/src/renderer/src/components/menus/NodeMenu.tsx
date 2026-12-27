@@ -51,10 +51,10 @@ export const copyText = (text: string, what = 'Copied') =>
     () => toast.error('Could not copy to the clipboard'),
   )
 
-/** Opens a node the way a click does: maps in their tab, everything else in the inspector. */
+/** Opens a node the way a click does: maps in the editor, everything else in the inspector. */
 export function openNode(node: Pick<StoryNode, 'id' | 'type'>, newTab = false) {
   const ui = useUI.getState()
-  if (node.type === 'map') ui.openMap(node.id, newTab)
+  if (node.type === 'map') ui.openMap(node.id)
   else if (newTab) ui.openTab(node.id)
   else ui.select({ kind: 'node', id: node.id })
 }
@@ -163,9 +163,11 @@ export function NodeMenu({
       <MenuItem icon={isMap ? MapIcon : S.icon} color={isMap ? undefined : S.color} onClick={open ?? (() => openNode(node))}>
         {isMap ? 'Open map' : 'Open'}
       </MenuItem>
-      <MenuItem icon={ExternalLink} onClick={() => openNode(node, true)}>
-        Open in new tab
-      </MenuItem>
+      {!isMap && (
+        <MenuItem icon={ExternalLink} onClick={() => openNode(node, true)}>
+          Open in new tab
+        </MenuItem>
+      )}
       {board && node.type !== 'idea' && (
         <MenuItem icon={Network} onClick={() => useUI.getState().focusNode(id, board.id)}>
           Show on canvas
