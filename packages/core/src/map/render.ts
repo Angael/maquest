@@ -5,7 +5,6 @@ import {
   sight as computeSight,
   visibleObjects,
   wallGeometry,
-  worldBox,
   type Multi,
   type Pair,
   type Sight,
@@ -13,7 +12,7 @@ import {
 } from './geometry'
 import { layerVisible, type Fill, type MapDoc, type MapObject, type PathPoint, type Shape, type Token } from './schema'
 import { h, num, svgString, type SvgEl } from './svg'
-import { texturePattern, textureId, TEXTURE_COLORS, isBuiltinTexture } from './textures'
+import { hatchPattern, texturePattern, textureId, TEXTURE_COLORS, isBuiltinTexture } from './textures'
 
 export type Overlay = 'none' | 'gm' | 'player'
 
@@ -33,8 +32,6 @@ export type RenderOptions = {
   sight?: Sight
   /** Unique prefix for ids (patterns, clips) when several maps share a page. */
   idPrefix?: string
-  /** Room names in their middle (default: in edit mode). */
-  roomNames?: boolean
   /** Clip everything to the map's rectangle (default true; the editor shows what lies outside). */
   clip?: boolean
   /** Pixel size of the root svg; default grid.size per cell. */
@@ -251,6 +248,18 @@ export type Scene = { svg: SvgEl; geometry: WallGeometry; sight?: Sight }
 
 /** Renders a map to an SVG element tree (shared by the editor, canvas thumbnails and SVG export). */
 export function renderMap(doc: MapDoc, opts: RenderOptions = {}): Scene {
+  const outdoor = doc.environment === 'outdoors'
+  if (doc.ink)
+    doc = {
+      ...doc,
+      grid: { ...doc.grid, color: '#000000' },
+      objects: doc.objects.map((o) => (o.kind === 'area' && !o.fill.texture ? { ...o, fill: { texture: 'sand' } } : o)),
+      style: {
+        background: { ...doc.style.background, color: '#ffffff' },
+        floor: { ...doc.style.floor, color: '#ffffff' },
+        wall: { ...doc.style.wall, color: '#000000' },
+      },
+    }
   const mode = opts.mode ?? 'export'
   const edit = mode === 'edit'
   const href = opts.imageHref ?? ((s: string) => s)
@@ -275,7 +284,7 @@ export function renderMap(doc: MapDoc, opts: RenderOptions = {}): Scene {
   for (const f of fills) {
     const id = textureId(f, prefix)
     if (id && !patterns.has(id)) {
-      const p = texturePattern(f, href, prefix)
+      const p = texturePattern(f, href, prefix, doc.ink)
       if (p) patterns.set(id, p)
     }
   }
@@ -310,7 +319,38 @@ export function renderMap(doc: MapDoc, opts: RenderOptions = {}): Scene {
   }
 
   const rooms: SvgEl[] = []
-  if (floor.length) rooms.push(h('path', { d: multiD(floor), 'fill-rule': 'evenodd', ...paint(doc.style.floor, prefix) }))
+  const hatch = prefix + 'hatching'
+  const floorD = multiD(floor)
+  const ground: SvgEl[] = []
+  if (floor.length) {
+    patterns.set(hatch, hatchPattern(hatch, doc.style.wall.color))
+    if (outdoor) {
+      rooms.push(h('path', { d: floorD, 'fill-rule': 'evenodd', fill: doc.ink ? '#ffffff' : (doc.style.background.color ?? '#ffffff') }))
+      rooms.push(h('path', { d: floorD, 'fill-rule': 'evenodd', fill: `url(#${hatch})` }))
+    } else {
+      ground.push(h('path', { d: floorD, 'fill-rule': 'evenodd', ...paint(doc.style.floor, prefix) }))
+      // Keep ink on the rock side of each wall, including the full width of enclosed pillars.
+      const exterior = prefix + 'exterior'
+      patterns.set(exterior, h('clipPath', { id: exterior }, h('path', { d: `M-1 -1H${cols + 1}V${rows + 1}H-1Z${floorD}`, 'clip-rule': 'evenodd' })))
+      const holes = floor.flatMap((poly) => poly.slice(1))
+      const outside = floor.map((poly) => poly[0])
+      rooms.push(
+        h(
+          'g',
+          { 'clip-path': `url(#${exterior})`, 'pointer-events': 'none' },
+          h('path', {
+            d: chainD(outside),
+            fill: 'none',
+            stroke: `url(#${hatch})`,
+            'stroke-width': 1.68,
+            'stroke-linejoin': 'round',
+            'stroke-linecap': 'round',
+          }),
+          holes.length ? h('path', { d: chainD(holes), fill: `url(#${hatch})` }) : null,
+        ),
+      )
+    }
+  }
   if (edit)
     for (const o of objects)
       if (o.kind === 'room')
@@ -368,9 +408,31 @@ export function renderMap(doc: MapDoc, opts: RenderOptions = {}): Scene {
   }
 
   const gridOn = opts.grid ?? doc.grid.show
+  if (gridOn && !outdoor) {
+    patterns.set(prefix + 'floorClip', h('clipPath', { id: prefix + 'floorClip' }, h('path', { d: floorD, 'clip-rule': 'evenodd' })))
+    patterns.set(
+      prefix + 'dots',
+      h(
+        'pattern',
+        { id: prefix + 'dots', width: 1, height: 1, x: -0.5, y: -0.5, patternUnits: 'userSpaceOnUse' },
+        h('circle', { cx: 0.5, cy: 0.5, r: 0.045, fill: doc.grid.color }),
+      ),
+    )
+    rooms.unshift(
+      h('rect', {
+        width: cols,
+        height: rows,
+        fill: `url(#${prefix}dots)`,
+        opacity: doc.grid.opacity,
+        'pointer-events': 'none',
+        'clip-path': floor.length ? `url(#${prefix}exterior)` : undefined,
+      }),
+    )
+  }
   const grid = gridOn
     ? h('path', {
         d: [...Array.from({ length: cols + 1 }, (_, i) => `M${i} 0V${rows}`), ...Array.from({ length: rows + 1 }, (_, j) => `M0 ${j}H${cols}`)].join(''),
+        'clip-path': outdoor ? undefined : `url(#${prefix}floorClip)`,
         stroke: doc.grid.color,
         'stroke-opacity': doc.grid.opacity,
         'stroke-width': 1,
@@ -424,36 +486,6 @@ export function renderMap(doc: MapDoc, opts: RenderOptions = {}): Scene {
         o.text,
       ),
     )
-
-  if (opts.roomNames ?? edit)
-    for (const o of objects) {
-      if (o.kind !== 'room' || o.op === 'subtract' || !o.name) continue
-      const b = worldBox(o)
-      const size = Math.max(0.3, Math.min(0.7, b.w / Math.max(4, o.name.length * 0.7), b.h / 3))
-      labels.push(
-        h(
-          'text',
-          {
-            'data-room-name': o.id,
-            x: num(b.x + b.w / 2),
-            y: num(b.y + b.h / 2),
-            'font-size': num(size),
-            'font-family': 'Literata, Georgia, serif',
-            'font-style': 'italic',
-            'text-anchor': 'middle',
-            'dominant-baseline': 'central',
-            fill: '#3b3027',
-            'fill-opacity': 0.75,
-            stroke: '#ffffff',
-            'stroke-opacity': 0.5,
-            'stroke-width': num(size * 0.12),
-            'paint-order': 'stroke',
-            'pointer-events': 'none',
-          },
-          o.name,
-        ),
-      )
-    }
 
   const lights = edit
     ? objects
@@ -517,6 +549,7 @@ export function renderMap(doc: MapDoc, opts: RenderOptions = {}): Scene {
       'g',
       opts.clip === false ? {} : { 'clip-path': `url(#${clip})` },
       h('rect', { width: cols, height: rows, ...paint(doc.style.background, prefix), 'data-background': '1' }),
+      ...ground,
       h('g', { 'data-band': 'terrain' }, ...terrain),
       h('g', { 'data-band': 'rooms' }, ...rooms),
       h('g', { 'data-band': 'decor' }, ...decor),

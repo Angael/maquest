@@ -297,7 +297,7 @@ export function objectLine(o: MapObject): string {
 export function mapSummary(doc: MapDoc, full = false): string {
   const g = doc.grid
   const lines = [
-    `Map ${g.cols}×${g.rows} cells, 1 cell = ${g.unit.amount} ${g.unit.name}, diagonals ${g.diagonal}, grid ${g.show ? 'shown' : 'hidden'}`,
+    `Map ${g.cols}×${g.rows} cells, 1 cell = ${g.unit.amount} ${g.unit.name}, diagonals ${g.diagonal}, grid ${g.show ? 'shown' : 'hidden'}, ${doc.environment ?? 'indoors'}${doc.ink ? ', ink-saving' : ''}`,
     `Fog ${doc.fog.enabled ? 'on' : 'off'}, ambient ${doc.fog.ambient}, explored ${doc.fog.explored.length} areas`,
   ]
   if (doc.layers.length)

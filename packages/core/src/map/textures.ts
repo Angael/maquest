@@ -163,14 +163,28 @@ export function textureId(fill: Fill, prefix = ''): string | undefined {
 }
 
 /** `<pattern>` for a textured fill (built-in or a media image). */
-export function texturePattern(fill: Fill, imageHref: (src: string) => string, prefix = ''): SvgEl | null {
+export function texturePattern(fill: Fill, imageHref: (src: string) => string, prefix = '', ink = false): SvgEl | null {
   const id = textureId(fill, prefix)
   if (!id || !fill.texture) return null
   const builtin = isBuiltinTexture(fill.texture) ? fill.texture : null
   const size = fill.scale ?? (builtin ? TILE[builtin] : 4)
-  const base = fill.color ?? (builtin ? TEXTURE_COLORS[builtin] : undefined)
+  const base = ink && builtin ? '#ffffff' : (fill.color ?? (builtin ? TEXTURE_COLORS[builtin] : undefined))
   const content = builtin
-    ? h('g', { transform: `scale(${num(size)})` }, base ? h('rect', { width: 1, height: 1, fill: base }) : null, ...marks(builtin))
+    ? h(
+        'g',
+        { transform: `scale(${num(size)})` },
+        base ? h('rect', { width: 1, height: 1, fill: base }) : null,
+        ...marks(builtin).map((mark) => {
+          if (ink) {
+            const a = mark.attrs
+            if (a.fill && a.fill !== 'none') a.fill = '#000000'
+            if (a.stroke) a.stroke = '#000000'
+            delete a['stroke-opacity']
+            delete a['fill-opacity']
+          }
+          return mark
+        }),
+      )
     : h(
         'g',
         {},
@@ -178,4 +192,35 @@ export function texturePattern(fill: Fill, imageHref: (src: string) => string, p
         h('image', { href: imageHref(fill.texture), width: num(size), height: num(size), preserveAspectRatio: 'xMidYMid slice' }),
       )
   return h('pattern', { id, patternUnits: 'userSpaceOnUse', width: num(size), height: num(size) }, content)
+}
+
+/** Small bundles of uneven pen strokes at alternating angles, wrapped across tile seams. */
+export function hatchPattern(id: string, color: string) {
+  const random = rand(413)
+  const paths: string[] = []
+  const tile = 3
+  for (let row = 0; row < 7; row++)
+    for (let col = 0; col < 7; col++) {
+      const x = ((col + random() * 0.32) * tile) / 7,
+        y = ((row + random() * 0.32) * tile) / 7
+      const angle = ((row + col) % 2 ? 1 : -1) * (0.46 + random() * 0.7)
+      const dx = Math.cos(angle),
+        dy = Math.sin(angle)
+      for (let j = -2; j <= 2; j++) {
+        const off = j * 0.085
+        const length = 0.22 + random() * 0.09
+        for (const ox of [0, x < 0.5 ? tile : -tile])
+          for (const oy of [0, y < 0.5 ? tile : -tile]) {
+            const a = x + ox - dy * off,
+              b = y + oy + dx * off
+            if (a < -0.34 || b < -0.34 || a > tile + 0.34 || b > tile + 0.34) continue
+            paths.push(`M${num(a - dx * length)} ${num(b - dy * length)}l${num(dx * 2 * length)} ${num(dy * 2 * length + random() * 0.03)}`)
+          }
+      }
+    }
+  return h(
+    'pattern',
+    { id, patternUnits: 'userSpaceOnUse', width: tile, height: tile },
+    h('path', { d: paths.join(''), fill: 'none', stroke: color, 'stroke-width': 0.036, 'stroke-linecap': 'round' }),
+  )
 }

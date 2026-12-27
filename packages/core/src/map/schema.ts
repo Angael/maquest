@@ -81,7 +81,7 @@ export type RoomOp = z.infer<typeof RoomOp>
 /**
  * Rooms merge (add) and cut (subtract) in order into one floor; its outline becomes walls. A `separate` room keeps its
  * own walls even inside another room (a room in a room, a tower in a courtyard). `light` overrides the map's ambient
- * light inside the room (a lit tavern on a dark night, a dark cellar at noon). `name` shows in its middle for the GM.
+ * light inside the room (a lit tavern on a dark night, a dark cellar at noon).
  */
 export const RoomObject = z.object({ ...Base, kind: z.literal('room'), shape: Shape, op: RoomOp.default('add'), light: LightLevel.optional() })
 /**
@@ -215,6 +215,8 @@ export const MapStyle = z.object({
 export type MapStyle = z.infer<typeof MapStyle>
 
 export const MapDoc = z.object({
+  environment: z.enum(['indoors', 'outdoors']).optional(),
+  ink: z.boolean().optional(),
   version: z.literal(MAP_VERSION).default(MAP_VERSION),
   grid: Grid.default(Grid.parse({})),
   style: MapStyle.default(MapStyle.parse({})),
@@ -304,7 +306,7 @@ const list = (items: readonly unknown[]) => (items.length ? `[\n${items.map((i) 
 /** Map JSON with one object, token and layer per line, so git diffs stay readable. */
 export function stringifyMap(doc: MapDoc): string {
   return `{
-  "version": ${doc.version},
+  "version": ${doc.version},${doc.environment ? `\n  "environment": ${JSON.stringify(doc.environment)},` : ''}${doc.ink ? '\n  "ink": true,' : ''}
   "grid": ${JSON.stringify(doc.grid)},
   "style": ${JSON.stringify(doc.style)},
   "layers": ${list(doc.layers)},
