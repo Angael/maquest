@@ -66,10 +66,16 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
       aria-pressed={active}
       variant={variant}
       size={size}
-      className={cn(iconSize[size], 'px-0', active && 'bg-active text-fg', className)}
+      className={cn(iconSize[size], 'relative px-0', active && 'bg-active text-fg', className)}
       {...p}
     >
       <Icon size={size === 'sm' ? 14 : 16} aria-hidden />
+      {/* Single-key shortcuts are quick enough to learn from the button itself; longer ones stay in the tooltip. */}
+      {shortcut?.length === 1 && size !== 'sm' && (
+        <span aria-hidden className="absolute right-0.5 bottom-0 text-[9px] leading-3 font-medium text-current opacity-60">
+          {shortcut}
+        </span>
+      )}
       {children}
     </Button>
   )

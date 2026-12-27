@@ -1,4 +1,4 @@
-import { useEffect, useState, useId, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
   Circle,
@@ -7,12 +7,13 @@ import {
   Hand,
   Image as ImageIcon,
   Lasso,
+  LampCeiling,
   Lightbulb,
-  Moon,
   MousePointer2,
   Stamp,
-  SquareSlash,
   Pencil,
+  Pickaxe,
+  BrushCleaning,
   Paintbrush,
   Pentagon,
   PersonStanding,
@@ -21,15 +22,15 @@ import {
   Skull,
   Spline,
   Square,
-  SquareDashed,
   Sun,
-  Sunset,
+  SunDim,
   Type,
   UserRound,
   BrickWall,
   Eraser,
   Eye,
   EyeOff,
+  createLucideIcon,
   type LucideIcon,
 } from 'lucide-react'
 import { TEXTURES, texturePattern, textureId, isBuiltinTexture, type MapDoc } from '@maquest/core/map'
@@ -38,7 +39,15 @@ import { api, mediaUrl, isVideo } from '../../lib/api'
 import { Button, IconButton, Segmented, Select, Popover, Tooltip, cn, floating } from '../ui'
 import { useMapUI, type MapTool, type Snap, type SnapTool, type TokenKind } from './mapStore'
 import { toReact } from './svgReact'
-import { TOKEN_PRESETS, patchObject } from './edit'
+import { TOKEN_PRESETS, ownsKey, patchObject } from './edit'
+import { LevelSlider } from './fields'
+
+/** A thick wall run with its corner points: lines of wall, as opposed to the bricks of a solid block. */
+const WallLine = createLucideIcon('WallLine', [
+  ['path', { d: 'M4.5 19V8.5h9L19.5 16', strokeWidth: 3.2, key: 'run' }],
+  ['circle', { cx: 4.5, cy: 19, r: 1.6, fill: 'currentColor', key: 'a' }],
+  ['circle', { cx: 19.5, cy: 16, r: 1.6, fill: 'currentColor', key: 'b' }],
+])
 
 type ToolButton = { id: MapTool; label: string; icon: LucideIcon; key: string }
 
@@ -50,7 +59,7 @@ export const TOOL_GROUPS: { id: string; label: string; gm?: boolean; tools: Tool
     tools: [
       { id: 'select', label: 'Select and move', icon: MousePointer2, key: 'V' },
       { id: 'pan', label: 'Pan (or hold Space)', icon: Hand, key: 'H' },
-      { id: 'eraser', label: 'Eraser: click or drag over things to delete them', icon: Eraser, key: 'E' },
+      { id: 'eraser', label: 'Delete things', icon: Eraser, key: 'E' },
       { id: 'note', label: 'Sketch a note', icon: Pencil, key: 'P' },
     ],
   },
@@ -59,10 +68,10 @@ export const TOOL_GROUPS: { id: string; label: string; gm?: boolean; tools: Tool
     label: 'Build',
     gm: true,
     tools: [
-      { id: 'room', label: 'Carve space', icon: SquareDashed, key: 'R' },
-      { id: 'solid', label: 'Build solid walls', icon: SquareSlash, key: 'W' },
-      { id: 'wall', label: 'Wall: click points, drag for curves, Enter ends', icon: BrickWall, key: 'F' },
-      { id: 'door', label: 'Door: click on a wall', icon: DoorOpen, key: 'D' },
+      { id: 'room', label: 'Carve space', icon: Pickaxe, key: 'R' },
+      { id: 'solid', label: 'Build solid walls', icon: BrickWall, key: 'W' },
+      { id: 'wall', label: 'Wall line', icon: WallLine, key: 'F' },
+      { id: 'door', label: 'Door', icon: DoorOpen, key: 'D' },
       { id: 'light', label: 'Light', icon: Lightbulb, key: 'L' },
     ],
   },
@@ -72,7 +81,7 @@ export const TOOL_GROUPS: { id: string; label: string; gm?: boolean; tools: Tool
     gm: true,
     tools: [
       { id: 'brush', label: 'Paint terrain', icon: Paintbrush, key: 'B' },
-      { id: 'wipe', label: 'Erase terrain', icon: Eraser, key: 'A' },
+      { id: 'wipe', label: 'Erase terrain', icon: BrushCleaning, key: 'A' },
       { id: 'image', label: 'Image', icon: ImageIcon, key: 'I' },
       { id: 'label', label: 'Label', icon: Type, key: 'T' },
     ],
@@ -97,7 +106,7 @@ export function useToolKeys(active: boolean) {
     if (!active) return
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return
-      if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable], [role="menu"], [role="dialog"]')) return
+      if (ownsKey(e)) return
       const key = e.key.toLowerCase()
       const { viewMode, setTool, set } = useMapUI.getState()
       const tool = TOOLS.find((t) => t.key.toLowerCase() === key)
@@ -115,67 +124,136 @@ export function useToolKeys(active: boolean) {
   }, [active])
 }
 
-/** The left rail: tool groups as separate floating strips; the active tool's options open beside it. */
+/** The left rail: tool groups as separate floating strips; the active tool's options open beside its button. */
 export function ToolRail({ ink }: { ink: boolean }) {
   const tool = useMapUI((s) => s.tool)
   const viewMode = useMapUI((s) => s.viewMode)
   const setTool = useMapUI((s) => s.setTool)
+  const rail = useRef<HTMLDivElement>(null)
   const groups = TOOL_GROUPS.filter((g) => viewMode === 'gm' || !g.gm)
   return (
-    <div className="flex flex-col gap-2" data-map-rail>
+    <div ref={rail} className="relative flex w-fit flex-col gap-2" data-map-rail>
       {groups.map((g) => {
         const tools = g.tools.filter((t) => viewMode === 'gm' || PLAY_TOOLS.has(t.id))
         return (
-          <div key={g.id} role="toolbar" aria-label={g.label} aria-orientation="vertical" className={cn(floating, 'grid grid-cols-2 gap-1 p-1 w-fit')}>
+          <div
+            key={g.id}
+            role="toolbar"
+            aria-label={g.label}
+            aria-orientation="vertical"
+            className={cn(floating, 'pointer-events-auto grid w-fit grid-cols-2 gap-1 p-1')}
+          >
             {tools.map((t) => (
-              <div key={t.id} className="relative">
-                <IconButton
-                  className={cn('size-9 [&_svg]:size-5', tool === t.id && 'bg-accent-soft text-accent-text')}
-                  icon={t.icon}
-                  label={t.label}
-                  shortcut={t.key}
-                  tooltipSide="right"
-                  active={tool === t.id}
-                  onClick={() => setTool(t.id)}
-                />
-              </div>
+              <IconButton
+                key={t.id}
+                data-tool={t.id}
+                className={cn('size-9 [&_svg]:size-5', tool === t.id && 'bg-accent-soft text-accent-text')}
+                icon={t.icon}
+                label={t.label}
+                shortcut={t.key}
+                // The options open on the right; a tooltip there would cover them.
+                tooltipSide="top"
+                active={tool === t.id}
+                onClick={() => setTool(t.id)}
+              />
             ))}
           </div>
         )
       })}
-      <Flyout tool={tool} ink={ink} />
+      <Flyout key={`${tool}-${viewMode}`} tool={tool} ink={ink} rail={rail} />
     </div>
   )
 }
 
-/** Options of a tool, beside its button (like a context menu, not a bar at the top of the screen). */
-function Flyout({ tool, ink }: { tool: MapTool; ink: boolean }) {
+/** Options of a tool: a small vertical panel level with its button, moved up when it would run off the bottom. */
+function Flyout({ tool, ink, rail }: { tool: MapTool; ink: boolean; rail: { current: HTMLDivElement | null } }) {
+  const panel = useRef<HTMLDivElement>(null)
   const body = toolOptions(tool, ink)
+  useLayoutEffect(() => {
+    const el = panel.current
+    const button = rail.current?.querySelector(`[data-tool="${tool}"]`)
+    if (!el || !button || !rail.current) return
+    const place = () => {
+      const from = rail.current!.getBoundingClientRect().top
+      // Keep clear of the docks along the bottom.
+      const lowest = window.innerHeight - 64 - el.offsetHeight - from
+      el.style.top = `${Math.max(0, Math.min(button.getBoundingClientRect().top - from - 4, lowest))}px`
+    }
+    place()
+    const watch = new ResizeObserver(place)
+    watch.observe(el)
+    window.addEventListener('resize', place)
+    return () => {
+      watch.disconnect()
+      window.removeEventListener('resize', place)
+    }
+  }, [tool, rail])
   if (!body) return null
+  const button = TOOLS.find((t) => t.id === tool)
   return (
     <div
+      ref={panel}
       data-map-tool-options
       role="group"
       aria-label="Tool options"
-      className={cn(floating, 'absolute top-0 left-full z-10 ml-2 flex w-max max-w-[calc(100vw-8rem)] flex-wrap items-center gap-3 p-1.5')}
+      className={cn(floating, 'pointer-events-auto absolute left-full z-10 ml-2 flex w-52 flex-col gap-3 p-3')}
     >
+      {button && <h2 className="text-sm font-medium text-fg">{button.label}</h2>}
       {body}
     </div>
   )
 }
 
+const Hint = ({ children }: { children: ReactNode }) => <p className="text-xs leading-5 text-pretty text-fg-subtle">{children}</p>
+
 const SHAPES = [
   { value: 'rect' as const, label: 'Rectangle', icon: Square },
-  { value: 'ellipse' as const, label: 'Ellipse (Shift: circle)', icon: Circle },
-  { value: 'polygon' as const, label: 'Polygon / curves', icon: Pentagon },
+  { value: 'ellipse' as const, label: 'Ellipse', icon: Circle },
+  { value: 'polygon' as const, label: 'Polygon', icon: Pentagon },
   { value: 'freehand' as const, label: 'Freehand', icon: Lasso },
 ]
 
 function OptionRow({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex min-w-0 items-center gap-2">
-      <span className="w-12 shrink-0 text-xs text-fg-subtle">{label}</span>
-      {children}
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <span className="text-xs font-medium text-fg-subtle">{label}</span>
+      <div className="flex min-w-0 items-center gap-2">{children}</div>
+    </div>
+  )
+}
+
+/** One choice per line, icon and name: a vertical radio list. */
+function ChoiceList<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string
+  value: T
+  options: readonly { value: T; label: string; icon: LucideIcon }[]
+  onChange: (v: T) => void
+}) {
+  return (
+    <div role="group" aria-label={label} className="-mx-1 flex flex-col gap-0.5">
+      {options.map(({ value: option, label: name, icon: Icon }) => {
+        const on = option === value
+        return (
+          <button
+            key={option}
+            type="button"
+            aria-pressed={on}
+            onClick={() => onChange(option)}
+            className={cn(
+              'flex h-8 items-center gap-2.5 rounded-md px-2 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent/70',
+              on ? 'bg-accent-soft text-accent-text' : 'text-fg-muted hover:bg-hover hover:text-fg',
+            )}
+          >
+            <Icon size={16} aria-hidden />
+            {name}
+          </button>
+        )
+      })}
     </div>
   )
 }
@@ -187,6 +265,7 @@ function SnapRow({ tool }: { tool: SnapTool }) {
     <OptionRow label="Snap">
       <Segmented<Snap>
         label="Snap to grid (Ctrl while dragging flips it)"
+        className="flex-1"
         value={snap}
         onChange={(v) => setSnap(tool, v)}
         options={[
@@ -210,10 +289,23 @@ function toolOptions(tool: MapTool, ink: boolean): ReactNode {
     case 'wipe':
       return <TerrainOptions ink={ink} erase={tool === 'wipe'} />
     case 'wall':
+      return (
+        <>
+          <Hint>Click from corner to corner. Enter or a double-click ends the line, clicking the first point closes it.</Hint>
+          <SnapRow tool="wall" />
+        </>
+      )
     case 'door':
+      return (
+        <>
+          <Hint>Click a wall, or inside a corridor or gap to fill it from side to side.</Hint>
+          <SnapRow tool="door" />
+        </>
+      )
     case 'light':
+      return <LightOptions />
     case 'label':
-      return <SnapRow tool={tool} />
+      return <SnapRow tool="label" />
     case 'image':
       return (
         <>
@@ -222,11 +314,7 @@ function toolOptions(tool: MapTool, ink: boolean): ReactNode {
         </>
       )
     case 'eraser':
-      return (
-        <p className="max-w-60 text-xs leading-5 text-fg-subtle">
-          Click or drag over walls, doors, paths, tokens… Start on a room or a painted area to erase those too.
-        </p>
-      )
+      return <Hint>Click or drag over doors, lines, lights and tokens. Start on painted terrain to delete that too.</Hint>
     case 'ruler':
       return <RulerOptions />
     default:
@@ -234,28 +322,43 @@ function toolOptions(tool: MapTool, ink: boolean): ReactNode {
   }
 }
 
-function ShapeRow() {
-  const shape = useMapUI((s) => s.shape)
+function LightOptions() {
+  const kind = useMapUI((s) => s.lightKind)
   const set = useMapUI((s) => s.set)
   return (
-    <div>
-      <Segmented label="Shape" value={shape} onChange={(v) => set({ shape: v })} options={SHAPES} />
-    </div>
+    <>
+      <ChoiceList
+        label="Light kind"
+        value={kind}
+        onChange={(lightKind) => set({ lightKind })}
+        options={[
+          { value: 'source', label: 'Light source', icon: Lightbulb },
+          { value: 'zone', label: 'Light zone', icon: LampCeiling },
+        ]}
+      />
+      <Hint>
+        {kind === 'source' ? 'Click to place a lamp or torch. Its light bounces around corners.' : 'Click a room to set its light level, or drag a rectangle.'}
+      </Hint>
+      <SnapRow tool="light" />
+    </>
   )
 }
 
 function RoomOptions() {
-  const solid = useMapUI((s) => s.tool === 'solid')
+  const shape = useMapUI((s) => s.shape)
   const cutter = useMapUI((s) => s.cutter)
+  const set = useMapUI((s) => s.set)
   return (
     <>
-      <span className="pl-1 text-xs font-medium text-fg">{solid ? 'Build walls' : 'Carve space'}</span>
-      <ShapeRow />
+      <ChoiceList label="Shape" value={shape} onChange={(v) => set({ shape: v })} options={SHAPES} />
       <SnapRow tool="room" />
-      <Button size="md" variant={cutter ? 'primary' : 'ghost'} aria-pressed={cutter} onClick={() => useMapUI.getState().set({ cutter: !cutter })}>
-        <Stamp size={16} />
-        Stencil
-      </Button>
+      <div className="flex flex-col gap-1.5">
+        <Button size="md" variant={cutter ? 'primary' : 'subtle'} aria-pressed={cutter} onClick={() => set({ cutter: !cutter })}>
+          <Stamp size={16} aria-hidden />
+          Stencil
+        </Button>
+        <Hint>{cutter ? 'Draw, then move, resize and turn it before applying.' : 'Shift keeps it square, Alt draws from the center.'}</Hint>
+      </div>
     </>
   )
 }
@@ -334,12 +437,12 @@ function TerrainOptions({ erase, ink }: { erase: boolean; ink: boolean }) {
           step={0.1}
           value={brushWidth}
           aria-label="Brush size"
-          className="w-24 accent-accent"
+          className="min-w-0 flex-1 accent-accent"
           onChange={(e) => set({ brushWidth: Number(e.target.value) })}
         />
         <span className="tabular text-xs">{brushWidth.toFixed(1)}</span>
       </OptionRow>
-      <span className="text-xs text-fg-muted">Shift-click for a line</span>
+      <Hint>Shift-click paints a straight line from the last spot.</Hint>
     </>
   )
 }
@@ -360,7 +463,7 @@ function StrokeOptions() {
           step={0.05}
           value={stroke.width}
           onChange={(e) => set({ stroke: { ...stroke, width: Number(e.target.value) } })}
-          className="w-28 accent-accent"
+          className="min-w-0 flex-1 accent-accent"
           aria-label="Stroke width"
         />
         <span className="tabular w-8 text-xs text-fg-muted">{stroke.width.toFixed(2)}</span>
@@ -373,13 +476,13 @@ function RulerOptions() {
   const ruler = useMapUI((s) => s.ruler)
   const set = useMapUI((s) => s.set)
   return (
-    <Segmented
+    <ChoiceList
       label="Ruler"
       value={ruler}
       onChange={(v) => set({ ruler: v })}
       options={[
-        { value: 'cells', label: 'Cells walked', icon: Spline, showLabel: true },
-        { value: 'line', label: 'Straight line', icon: Ruler, showLabel: true },
+        { value: 'cells', label: 'Cells walked', icon: Spline },
+        { value: 'line', label: 'Straight line', icon: Ruler },
       ]}
     />
   )
@@ -509,7 +612,7 @@ export function TokenDock({ doc, commit }: DockProps) {
           onClick={() => set({ tool: 'token', tokenKind: b.kind })}
           className="relative"
         >
-          <span aria-hidden className="absolute right-1 bottom-1 size-1.5 rounded-full" style={{ background: TOKEN_PRESETS[b.kind].color }} />
+          <span aria-hidden className="absolute top-1 right-1 size-1.5 rounded-full" style={{ background: TOKEN_PRESETS[b.kind].color }} />
         </IconButton>
       ))}
       {tokens.length > 0 && <div className="mx-1 h-5 w-px shrink-0 bg-line" />}
@@ -556,23 +659,34 @@ export function TokenDock({ doc, commit }: DockProps) {
   )
 }
 
-/** Light of the scene (time of day) and the fog of war, floating over the map. */
-export function SceneDock({ doc, commit }: DockProps) {
-  const fog = doc.fog
+/** The simulated light (on or off, how bright the scene is by itself) and the fog of war, floating over the map. */
+export function SceneDock({ doc, commit, preview }: DockProps & { preview: (d: MapDoc) => void }) {
+  const { fog, light } = doc
   const viewMode = useMapUI((s) => s.viewMode)
   const setFog = (p: Partial<MapDoc['fog']>) => commit({ ...doc, fog: { ...fog, ...p } })
+  const withAmbient = (ambient: number): MapDoc => ({ ...doc, light: { ...light, ambient } })
   return (
     <div className={cn(floating, 'flex h-10 items-center gap-1 px-1')} role="toolbar" aria-label="Light and fog" data-map-scene>
-      <Segmented
-        label="Light"
-        value={fog.ambient}
-        onChange={(ambient) => setFog({ ambient })}
-        options={[
-          { value: 'light', label: 'Daylight', icon: Sun },
-          { value: 'dim', label: 'Dim: dusk, a cloudy night', icon: Sunset },
-          { value: 'dark', label: 'Dark: players see only lit places and with darkvision', icon: Moon },
-        ]}
+      <IconButton
+        icon={light.enabled ? Sun : SunDim}
+        label={light.enabled ? 'Simulated light on' : 'Simulated light off: the whole map is evenly lit'}
+        tooltipSide="top"
+        active={light.enabled}
+        onClick={() => commit({ ...doc, light: { ...light, enabled: !light.enabled } })}
       />
+      {light.enabled && (
+        <Tooltip content="Light where no lamp or zone reaches: 0% is pitch dark, 100% is daylight" side="top">
+          <span className="flex">
+            <LevelSlider
+              label="Ambient light"
+              className="w-40 pr-2"
+              value={light.ambient}
+              onPreview={(v) => preview(withAmbient(v))}
+              onChange={(v) => commit(withAmbient(v))}
+            />
+          </span>
+        </Tooltip>
+      )}
       {viewMode === 'gm' && (
         <>
           <IconButton
