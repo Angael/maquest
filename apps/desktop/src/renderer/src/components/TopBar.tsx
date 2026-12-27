@@ -16,7 +16,6 @@ import {
   PanelLeft,
   Search,
   Shapes,
-  X,
 } from 'lucide-react'
 import { api } from '../lib/api'
 import { analytics } from '../lib/analytics'
@@ -27,8 +26,6 @@ import { Logo, TitleBar } from './TitleBar'
 import { SyncButton } from './Sync'
 import { useLeaveProject, useOpenFolderShortcut } from '../lib/project'
 import { ProblemsMenu } from './Problems'
-import { contextMenu } from './ContextMenu'
-import { NodeMenu } from './menus/NodeMenu'
 import { exportProject, importProject } from '../lib/archive'
 
 /** Modifier key label for shortcut hints. */
@@ -167,7 +164,7 @@ function ViewTabs() {
   return (
     <nav aria-label="Views" className="flex min-w-0 items-center gap-0.5">
       {VIEWS.map(({ id, label, icon: Icon }, index) => {
-        const on = view === id
+        const on = view === id || (id === 'maps' && view === 'map')
         return (
           <span key={id} className="contents">
             <Tooltip content={label} shortcut={`${MOD}+${index + 1}`}>
@@ -185,75 +182,11 @@ function ViewTabs() {
                 )}
               </button>
             </Tooltip>
-            {id === 'maps' && <MapTabs />}
           </span>
         )
       })}
     </nav>
   )
-}
-
-/** One tab per open map, right after Maps; middle click or the cross closes it. */
-const closeMaps = (ids: string[]) => ids.forEach((m) => useUI.getState().closeMap(m))
-
-function MapTabs() {
-  const maps = useUI((s) => s.maps)
-  const current = useUI((s) => (s.view === 'map' ? s.map : null))
-  const { data: nodes } = useNodes()
-  const titles = useMemo(() => new Map(nodes?.map((n) => [n.id, n.title])), [nodes])
-  // Maps deleted on disk (or by an agent) lose their tab.
-  useEffect(() => {
-    if (!nodes) return
-    for (const id of maps) if (!titles.has(id)) useUI.getState().closeMap(id)
-  }, [maps, nodes, titles])
-  return maps
-    .filter((id) => titles.has(id))
-    .map((id) => {
-      const on = current === id
-      const title = titles.get(id)!
-      const open = maps.filter((m) => titles.has(m))
-      const at = open.indexOf(id)
-      const menu = () => (
-        <NodeMenu id={id} open={() => useUI.getState().openMap(id)}>
-          <MenuItem icon={X} onClick={() => closeMaps([id])}>
-            Close
-          </MenuItem>
-          <MenuItem disabled={open.length < 2} onClick={() => closeMaps(open.filter((m) => m !== id))}>
-            Close others
-          </MenuItem>
-          <MenuItem disabled={at >= open.length - 1} onClick={() => closeMaps(open.slice(at + 1))}>
-            Close tabs to the right
-          </MenuItem>
-          <MenuItem onClick={() => closeMaps(open)}>Close all maps</MenuItem>
-        </NodeMenu>
-      )
-      return (
-        <div
-          key={id}
-          {...contextMenu(menu, { label: `${title} tab` })}
-          className={cn(tabClass(on), 'group/tab gap-1 pr-0.5')}
-          onAuxClick={(e) => e.button === 1 && useUI.getState().closeMap(id)}
-          onMouseDown={(e) => e.button === 1 && e.preventDefault()}
-        >
-          <button
-            type="button"
-            aria-current={on ? 'page' : undefined}
-            onClick={() => useUI.getState().openMap(id)}
-            className="flex h-full min-w-0 items-center gap-1.5 outline-none"
-          >
-            <MapIcon size={14} aria-hidden className={cn('shrink-0', on ? 'text-accent-text' : undefined)} />
-            <span className="max-w-36 truncate">{title}</span>
-          </button>
-          <IconButton
-            icon={X}
-            size="sm"
-            label={`Close ${title}`}
-            className={cn('size-5 opacity-0 group-hover/tab:opacity-100 focus-visible:opacity-100', on && 'opacity-100')}
-            onClick={() => useUI.getState().closeMap(id)}
-          />
-        </div>
-      )
-    })
 }
 
 function SearchTrigger() {

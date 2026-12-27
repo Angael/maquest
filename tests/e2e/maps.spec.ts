@@ -47,7 +47,10 @@ test('a map node opens in the editor, draws rooms, measures and follows agent ed
   await drag(page, [12, 2], [17, 8])
   await expect.poll(() => project.readMap(mapId).objects.filter((o) => o.kind === 'room').length).toBe(2)
   await drag(page, [3, 4], [5, 6], { alt: true })
-  await expect.poll(() => project.readMap(mapId).objects.find((o) => o.kind === 'room' && o.op === 'subtract')?.id).toBeTruthy()
+  await expect
+    .poll(() => project.readMap(mapId).objects.find((o) => o.id === 'hall'))
+    .toMatchObject({ op: 'add', shape: { type: 'path', holes: [expect.any(Array)] } })
+  expect(project.readMap(mapId).objects).toHaveLength(2)
   const room = project.readMap(mapId).objects.find((o) => o.id === 'room1')!
   expect(room.kind === 'room' && room.shape).toEqual({ type: 'rect', w: 5, h: 6 })
 
@@ -95,28 +98,83 @@ test('layers in one group swap, like a town before and after a battle', async ({
   await expect.poll(() => project.readMap(mapId).layers.map((l) => l.visible)).toEqual([false, true])
 })
 
-test('the Maps view lists maps, creates one and opens maps in their own tabs', async ({ desktop: { page, project } }) => {
+test('the Maps view creates outdoor maps inside a single Maps view', async ({ desktop: { page, project } }) => {
   await page.getByRole('button', { name: 'Maps', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Open Old Mill' })).toBeVisible()
-  // The sidebar lists maps too.
-  await expect(page.getByRole('region', { name: 'Maps' }).getByRole('button', { name: 'Old Mill' })).toBeVisible()
-  await page.getByRole('region', { name: 'Maps' }).getByRole('button', { name: 'Old Mill' }).click({ button: 'middle' })
-  await expect(page.getByRole('button', { name: 'Close Old Mill' })).toBeVisible()
-  await expect(page.locator('[data-map-list]').getByRole('button', { name: 'New map', exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'Close Old Mill' }).click()
   await page.locator('[data-map-list]').getByRole('button', { name: 'New map', exact: true }).click()
-  await expect(page.getByRole('img', { name: 'Map' })).toBeVisible()
-  await expect.poll(() => project.listNodes({ type: 'map' }).length).toBe(2)
+  await page.getByRole('button', { name: /Outdoors/ }).click()
+  await expect(page.getByRole('button', { name: 'Build solid walls' })).toHaveAttribute('aria-pressed', 'true')
   const created = project.listNodes({ type: 'map' }).find((n) => n.id !== mapId)!
-  await expect(page.getByRole('button', { name: `Close ${created.title}` })).toBeVisible()
-  // A second map opens in another tab; closing the shown one shows its neighbour.
-  await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Maps', exact: true }).click()
-  await page.getByRole('button', { name: 'Open Old Mill' }).click()
+  expect(project.readMap(created.id).environment).toBe('outdoors')
+  await drag(page, [4, 3], [8, 7])
+  await expect.poll(() => project.readMap(created.id).objects.length).toBe(1)
+  const nav = page.getByRole('navigation', { name: 'Views' })
+  await expect(nav.getByRole('button', { name: 'Maps', exact: true })).toHaveAttribute('aria-current', 'page')
+  await expect(nav.getByText(created.title)).toHaveCount(0)
+  await page.getByRole('region', { name: 'Maps' }).getByRole('button', { name: 'Old Mill' }).click()
   await expect(page.locator('[data-map-viewport] [data-id="hall"]')).toBeAttached()
-  await page.getByRole('button', { name: 'Close Old Mill' }).click()
-  await expect(page.locator('[data-map-viewport] [data-id="hall"]')).toHaveCount(0)
-  await page.getByRole('button', { name: `Close ${created.title}` }).click()
-  await expect(page.locator('[data-map-list]').getByRole('button', { name: 'New map', exact: true })).toBeVisible()
+})
+
+test('stencil rotates before applying, terrain is brushed and erased, grid drags rescale the drawing', async ({ desktop: { page, project } }) => {
+  await page.getByRole('button', { name: 'Open map Old Mill' }).click()
+  await page.keyboard.press('w')
+  await page.getByRole('button', { name: 'Stencil' }).click()
+  await drag(page, [3, 5], [9, 7])
+  const handle = page.locator('[data-stamp-rotate]')
+  const box = (await handle.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  const dest = await at(page, 8, 4)
+  await page.mouse.move(dest.x, dest.y, { steps: 5 })
+  await page.mouse.up()
+  await expect(page.getByText(/45°/)).toBeVisible()
+  expect(project.readMap(mapId).objects[0]).toMatchObject({ shape: { type: 'rect' } })
+  await page.keyboard.press('Enter')
+  await expect.poll(() => project.readMap(mapId).objects[0]).toMatchObject({ shape: { type: 'path' } })
+  await page.keyboard.press('b')
+  await page.getByRole('button', { name: 'Paint texture' }).click()
+  await page.getByRole('button', { name: /^water$/i }).click()
+  const a = await at(page, 11, 4),
+    b = await at(page, 17, 4)
+  await page.mouse.click(a.x, a.y)
+  await page.keyboard.down('Shift')
+  await page.mouse.move(b.x, b.y)
+  await expect(page.locator('[data-brush-guide]')).toBeAttached()
+  await page.mouse.click(b.x, b.y)
+  await page.keyboard.up('Shift')
+  await expect.poll(() => project.readMap(mapId).objects.filter((o) => o.kind === 'area').length).toBe(2)
+  await page.keyboard.press('a')
+  await drag(page, [14, 2], [14, 6])
+  await expect.poll(() => project.readMap(mapId).objects.filter((o) => o.kind === 'area').length).toBe(3)
+  await page.getByRole('button', { name: 'Ink-saving patterns' }).click()
+  await expect.poll(() => project.readMap(mapId).ink).toBe(true)
+
+  const edge = (await page.getByRole('button', { name: 'Grid density' }).boundingBox())!
+  await page.mouse.move(edge.x + 10, edge.y + 10)
+  await page.mouse.down()
+  await page.mouse.move(edge.x + 50, edge.y + 10, { steps: 4 })
+  await page.mouse.up()
+  await expect.poll(() => project.readMap(mapId).grid.cols).toBe(25)
+  expect(project.readMap(mapId).tokens[0].x).toBe(5.625)
+})
+
+test('indoor creation starts with carving, the pen leaves walls alone and the right edge resizes', async ({ desktop: { page, project } }) => {
+  await page.getByRole('button', { name: 'Maps', exact: true }).click()
+  await page.locator('[data-map-list]').getByRole('button', { name: 'New map', exact: true }).click()
+  await page.getByRole('button', { name: /Indoors/ }).click()
+  await expect(page.getByRole('button', { name: 'Carve space' })).toHaveAttribute('aria-pressed', 'true')
+  const id = project.listNodes({ type: 'map' }).find((n) => n.id !== mapId)!.id
+  await drag(page, [4, 3], [8, 7])
+  await page.keyboard.press('p')
+  await drag(page, [5, 4], [7, 6])
+  await expect.poll(() => project.readMap(id).objects.map((o) => o.kind)).toEqual(['room', 'path'])
+  const edge = (await page.getByRole('button', { name: 'Map width' }).boundingBox())!
+  const cell = (await at(page, 2, 0)).x - (await at(page, 0, 0)).x
+  await page.mouse.move(edge.x + 5, edge.y + 5)
+  await page.mouse.down()
+  await page.mouse.move(edge.x + 5 + cell, edge.y + 5, { steps: 4 })
+  await page.mouse.up()
+  await expect.poll(() => project.readMap(id).grid.cols).toBe(33)
+  expect(project.readMap(id).grid.rows).toBe(20)
 })
 
 test('right click cancels a line, the eraser deletes, handles and fields resize tokens', async ({ desktop: { page, project } }) => {
@@ -124,7 +182,7 @@ test('right click cancels a line, the eraser deletes, handles and fields resize 
   await expect(page.locator('[data-map-viewport] [data-id="hall"]')).toBeAttached()
 
   // Wall tool: two points, then a right click drops the line.
-  await page.keyboard.press('w')
+  await page.keyboard.press('f')
   for (const [x, y] of [
     [2, 2],
     [5, 2],
@@ -165,18 +223,14 @@ test('right click cancels a line, the eraser deletes, handles and fields resize 
   await expect(size).toBeFocused()
 })
 
-test('rooms with their own walls and light, token kinds, Play, and grabbing things outside the map', async ({ desktop: { page, project } }) => {
+test('joined spaces, token kinds, Play, and grabbing things outside the map', async ({ desktop: { page, project } }) => {
   project.editMap(mapId, [{ op: 'add', object: { kind: 'room', id: 'lost', x: 17, y: 12.6, shape: { type: 'rect', w: 2, h: 1 } } }])
   await page.getByRole('button', { name: 'Open map Old Mill' }).click()
   await expect(page.locator('[data-map-viewport] [data-id="hall"]')).toBeAttached()
 
-  // Room options open beside the tool: a separate, lit room inside the hall.
   await page.keyboard.press('r')
-  const options = page.locator('[data-map-tool-options]')
-  await options.getByRole('button', { name: 'Own walls' }).click()
-  await options.getByRole('button', { name: 'Lit' }).click()
-  await drag(page, [3, 4], [6, 7])
-  await expect.poll(() => project.readMap(mapId).objects.find((o) => o.id === 'room1')).toMatchObject({ op: 'separate', light: 'light' })
+  await drag(page, [9, 4], [12, 7])
+  await expect.poll(() => project.readMap(mapId).objects.find((o) => o.id === 'hall')).toMatchObject({ shape: { type: 'path' } })
 
   // Token buttons place a player character, an enemy and an NPC.
   for (const [key, x] of [

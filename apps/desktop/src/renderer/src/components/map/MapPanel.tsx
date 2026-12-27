@@ -199,19 +199,6 @@ function ObjectFields({ doc, o, patch }: { doc: MapDoc; o: MapObject; patch: (p:
       <TextField label="Name" value={o.name ?? ''} placeholder={KIND[o.kind].label} onChange={(name) => patch({ name: name || undefined })} />
       {o.kind === 'room' && (
         <>
-          <Row label="Walls">
-            <Segmented
-              label="How the room joins the others"
-              className="min-w-0 flex-1"
-              value={o.op}
-              onChange={(op) => patch({ op })}
-              options={[
-                { value: 'add', label: 'Merge', showLabel: true },
-                { value: 'subtract', label: 'Cut out', showLabel: true },
-                { value: 'separate', label: 'Own walls', showLabel: true },
-              ]}
-            />
-          </Row>
           {o.op !== 'subtract' && (
             <Row label="Light">
               <Segmented
@@ -229,17 +216,6 @@ function ObjectFields({ doc, o, patch }: { doc: MapDoc; o: MapObject; patch: (p:
             </Row>
           )}
         </>
-      )}
-      {o.kind === 'area' && (
-        <Segmented
-          label="Combine"
-          value={o.op}
-          onChange={(op) => patch({ op })}
-          options={[
-            { value: 'add', label: 'Paint', showLabel: true },
-            { value: 'subtract', label: 'Erase paint', showLabel: true },
-          ]}
-        />
       )}
       {o.kind === 'area' && o.op === 'add' && <FillRow label="Paint" fill={o.fill} onChange={(fill) => patch({ fill })} />}
       {o.kind === 'path' && (

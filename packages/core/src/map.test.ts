@@ -7,6 +7,10 @@ import { Project } from './project'
 import {
   type MapDoc,
   applyMapOps,
+  drawStructure,
+  paintTerrain,
+  regrid,
+  areaRegions,
   emptyMap,
   explore,
   lineMeasure,
@@ -321,4 +325,68 @@ test('new maps start from the project map defaults', () => {
   assert.equal(doc.style.wall.width, 0.25)
   assert.equal(doc.fog.enabled, true)
   assert.match(mapSvg(doc), /<svg/)
+})
+
+test('a rotated stencil splits the surface and leaves no operation behind in either environment', () => {
+  const stamp = { x: 5, y: 5, shape: { type: 'rect' as const, w: 6, h: 6 }, rotation: 0 }
+  for (const environment of ['indoors', 'outdoors'] as const) {
+    const outside = environment === 'outdoors'
+    const doc = drawStructure({ ...emptyMap(), environment }, stamp, outside)
+    const cut = drawStructure(doc, { ...stamp, rotation: 45, shape: { type: 'rect', w: 12, h: 2 } }, !outside)
+    assert.equal(cut.objects.length, 2)
+    assert.equal(new Set(cut.objects.map((o) => o.id)).size, 2)
+    assert.ok(cut.objects.every((o) => o.kind === 'room' && o.op === 'add'))
+    assert.equal(area(intersection(roomRegion(cut), rectRegion(4.5, 4.5, 1, 1))), 0)
+    assert.equal(area(roomRegion(doc)), 36)
+    assert.match(mapSvg(cut), /hatching/)
+    assert.ok(Math.abs(area(roomRegion(drawStructure(cut, stamp, outside))) - 36) < 1e-6)
+  }
+})
+
+test('brush erases only the drawing layer and print patterns survive a disk round trip', () => {
+  const p = tmp()
+  const n = p.createNode({ type: 'map', title: 'Lake' })
+  const doc = edit(emptyMap(), [{ op: 'layer', name: 'Flood' }])
+  const line = [
+    { x: 2, y: 5 },
+    { x: 8, y: 5 },
+  ]
+  const painted = paintTerrain(paintTerrain(doc, line, 2, { texture: 'water' }), line, 2, { texture: 'water' }, 'layer1')
+  const cut = paintTerrain(painted, [{ x: 5, y: 5 }], 3, null, 'layer1')
+  const regions = areaRegions(cut)
+  assert.equal(regions.length, 3)
+  assert.ok(area(regions[0].region) > 15)
+  p.writeMap(n.id, { ...cut, ink: true, environment: 'outdoors' })
+  const read = p.readMap(n.id)
+  assert.equal(read.environment, 'outdoors')
+  assert.equal(read.ink, true)
+  const svg = mapSvg(read)
+  assert.match(svg, /tex-water/)
+  assert.match(svg, /fill="#ffffff"/)
+  assert.doesNotMatch(svg, /#4a7fa8|#d8cfb8/)
+  assert.match(mapSvg({ ...read, ink: false }), /#4a7fa8/)
+  assert.deepEqual(read.objects, cut.objects)
+})
+
+test('grid density scales shapes, fog, and sight in the same coordinate system', () => {
+  const doc = edit(emptyMap(), [
+    { op: 'add', object: { kind: 'room', name: 'Hidden', x: 3, y: 3, shape: { type: 'ellipse', rx: 1, ry: 2 } } },
+    { op: 'token', set: { name: 'Scout', x: 1, y: 2, vision: 3 } },
+  ])
+  doc.fog.explored = rectRegion(1, 1, 2, 2)
+  const next = regrid(doc, 60)
+  assert.equal(next.grid.rows, 40)
+  assert.equal(next.tokens[0].vision, 6)
+  assert.equal(area(next.fog.explored), 16)
+  assert.deepEqual(next.objects[0], { ...doc.objects[0], x: 6, y: 6, shape: { type: 'ellipse', rx: 2, ry: 4 } })
+  assert.doesNotMatch(mapSvg(next, { mode: 'edit' }), /Hidden/)
+})
+
+test('extending an older room preserves prior cuts outside the stroke', () => {
+  const doc = edit(emptyMap(), [
+    { op: 'add', object: { kind: 'room', x: 5, y: 5, shape: { type: 'rect', w: 8, h: 8 } } },
+    { op: 'add', object: { kind: 'room', op: 'subtract', x: 5, y: 5, shape: { type: 'rect', w: 2, h: 2 } } },
+  ])
+  const next = drawStructure(doc, { x: 9, y: 5, rotation: 0, shape: { type: 'rect', w: 2, h: 2 } }, false)
+  assert.equal(area(roomRegion(next)), 62)
 })

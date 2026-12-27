@@ -11,7 +11,7 @@ import { Backlog } from './components/Backlog'
 import { Guidelines } from './components/Guidelines'
 import { Types } from './components/Types'
 import { MapEditor } from './components/map/MapEditor'
-import { MapList } from './components/map/MapList'
+import { MapList, NewMapDialog } from './components/map/MapList'
 import { InspectorPanel } from './components/InspectorPanel'
 import { CommandPalette } from './components/CommandPalette'
 import { UpdateToast } from './components/UpdateToast'
@@ -53,6 +53,7 @@ function Main() {
   // The main process asks before the window closes; unsaved typing is written first.
   useEffect(() => window.maquest.onBeforeClose(() => flushPending()), [])
   const { data: current, isLoading } = useCurrent()
+  const mapId = useUI((s) => s.map)
   const view = useUI((s) => s.view)
   const selection = useUI((s) => s.selection)
   const page = isLoading ? null : current ? view : 'start'
@@ -92,6 +93,7 @@ function Main() {
         <ContextMenuHost />
         <div className="flex h-full flex-col bg-app">
           <CommandPalette />
+          <NewMapDialog />
           <TopBar />
           <div className="flex min-h-0 flex-1">
             <Sidebar />
@@ -107,7 +109,7 @@ function Main() {
               {view === 'guidelines' && <Guidelines />}
               {view === 'types' && <Types />}
               {view === 'maps' && <MapList />}
-              {view === 'map' && <MapEditor />}
+              {view === 'map' && <MapEditor key={mapId} />}
               <LiveNotesPanel />
             </main>
             {selection && INSPECTOR_VIEWS.has(view) && (

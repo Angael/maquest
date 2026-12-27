@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { Download, Eye, Layers, LayoutGrid, Maximize, Settings2, ShieldUser } from 'lucide-react'
+import { Printer, Download, Eye, Layers, LayoutGrid, Maximize, Settings2, ShieldUser } from 'lucide-react'
 import { emptyMap, mapDefaultsOf, type MapDoc } from '@maquest/core/map'
 import { api } from '../../lib/api'
-import { queryClient, useConfig, useMap, useNode } from '../../lib/queries'
+import { queryClient, useConfig, useMap, useNodes } from '../../lib/queries'
 import { useUI } from '../../lib/store'
 import { Button, IconButton, Input, Menu, MenuItem, Popover, Segmented, Separator, Tooltip, cn, floating } from '../ui'
 import { MapViewport } from './MapViewport'
@@ -15,7 +15,11 @@ import { duplicateIds, moveIds, removeIds, reorder } from './edit'
 /** The map editor view: the map, its tools and a side panel (selection, layers, fog, grid, style). */
 export function MapEditor() {
   const id = useUI((s) => s.map)
-  const node = useNode(id)
+  const { data: nodes } = useNodes()
+  const node = nodes?.find((n) => n.id === id)
+  useEffect(() => {
+    if (nodes && !node) useUI.getState().setView('maps')
+  }, [node, nodes])
   const { data: saved, error } = useMap(id)
   const [doc, setDoc] = useState<MapDoc | null>(null)
   const saving = useRef(0)
@@ -28,6 +32,7 @@ export function MapEditor() {
   }, [saved])
   useEffect(() => {
     select([])
+    useMapUI.getState().set({ activeLayer: null })
   }, [id, select])
   // Drop selected ids that no longer exist (e.g. an agent removed them).
   useEffect(() => {
@@ -80,7 +85,7 @@ export function MapEditor() {
       </div>
       <div className="pointer-events-none absolute top-15 bottom-16 left-3 flex flex-col">
         <div className="pointer-events-auto">
-          <ToolRail />
+          <ToolRail ink={!!doc.ink} />
         </div>
       </div>
       {viewMode === 'gm' && (
@@ -234,6 +239,7 @@ function ViewControls({ id, doc, commit }: { id: string; doc: MapDoc; commit: (d
               <LayersSection doc={doc} commit={commit} />
             </div>
           </Popover>
+          <IconButton icon={Printer} active={!!doc.ink} label="Ink-saving patterns" onClick={() => commit({ ...doc, ink: !doc.ink })} />
           <MapSettings doc={doc} commit={commit} />
           <Menu trigger={<IconButton icon={Download} label="Export as SVG" />}>
             <MenuItem onClick={() => void exportSvg({ tokens: false })}>SVG: map only</MenuItem>

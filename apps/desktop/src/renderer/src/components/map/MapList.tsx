@@ -1,6 +1,7 @@
+import { Dialog } from '@base-ui/react/dialog'
 import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
-import { Copy, ExternalLink, FolderOpen, Map as MapIcon, MoreHorizontal, Pencil, Play, Plus, Settings2, Trash2 } from 'lucide-react'
+import { Copy, Castle, Trees, X, FolderOpen, Map as MapIcon, MoreHorizontal, Pencil, Play, Plus, Settings2, Trash2 } from 'lucide-react'
 import { emptyMap, mapDefaultsOf } from '@maquest/core/map'
 import type { StoryNode } from '@maquest/core/schema'
 import { api } from '../../lib/api'
@@ -20,21 +21,7 @@ const failed = (e: unknown) => toast.error(e instanceof Error ? e.message : Stri
 export function MapList() {
   const { data: nodes } = useNodes()
   const maps = useMemo(() => nodes?.filter((n) => n.type === 'map') ?? [], [nodes])
-  const [busy, setBusy] = useState(false)
-
-  const create = async () => {
-    setBusy(true)
-    try {
-      const node = await api.createMap(`Map ${maps.length + 1}`)
-      await refresh()
-      useUI.getState().openMap(node.id)
-    } catch (e) {
-      failed(e)
-    } finally {
-      setBusy(false)
-    }
-  }
-
+  const create = () => useUI.setState({ newMapTitle: `Map ${maps.length + 1}` })
   return (
     <div className="absolute inset-0 overflow-y-auto" data-map-list>
       <div className="mx-auto max-w-6xl px-8 py-8">
@@ -43,7 +30,7 @@ export function MapList() {
           {maps.length > 0 && <span className="tabular text-sm text-fg-subtle">{maps.length}</span>}
           <div className="flex-1" />
           <DefaultsPopover />
-          <Button variant="primary" size="lg" onClick={() => void create()} disabled={busy}>
+          <Button variant="primary" size="lg" onClick={() => void create()}>
             <Plus size={16} aria-hidden />
             New map
           </Button>
@@ -54,7 +41,7 @@ export function MapList() {
             <p className="max-w-sm text-sm leading-6 text-fg-subtle">
               Battle maps, dungeons and towns with walls, doors, lights and fog of war. Agents can draw them too.
             </p>
-            <Button variant="subtle" size="lg" onClick={() => void create()} disabled={busy}>
+            <Button variant="subtle" size="lg" onClick={() => void create()}>
               <Plus size={16} aria-hidden />
               Create the first map
             </Button>
@@ -74,13 +61,11 @@ export function MapList() {
 function MapCard({ node }: { node: StoryNode }) {
   const { data: doc } = useMap(node.id)
   const [renaming, setRenaming] = useState(false)
-  const open = (background = false) => useUI.getState().openMap(node.id, background)
-  /** Opening to edit starts as the GM; Play starts as the players. */
-  const edit = (background = false) => {
-    if (!background) useMapUI.getState().set({ viewMode: 'gm' })
-    open(background)
+  const open = () => useUI.getState().openMap(node.id)
+  const edit = () => {
+    useMapUI.getState().set({ viewMode: 'gm', tool: 'select' })
+    open()
   }
-
   const rename = async (title: string) => {
     setRenaming(false)
     if (!title || title === node.title) return
@@ -97,7 +82,6 @@ function MapCard({ node }: { node: StoryNode }) {
   }
   const remove = async () => {
     try {
-      useUI.getState().closeMap(node.id)
       await api.deleteNodes([node.id], false)
       await refresh()
       toast(`Deleted ${node.title}`, { action: { label: 'Undo', onClick: () => void api.undo().then(refresh, failed) } })
@@ -117,9 +101,6 @@ function MapCard({ node }: { node: StoryNode }) {
       </MenuItem>
       <MenuItem icon={Play} onClick={play}>
         Play
-      </MenuItem>
-      <MenuItem icon={ExternalLink} onClick={() => edit(true)}>
-        Open in background tab
       </MenuItem>
       <MenuSeparator />
       <MenuItem
@@ -158,7 +139,7 @@ function MapCard({ node }: { node: StoryNode }) {
         aria-label={`Open ${node.title}`}
         className="block outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
         onClick={() => edit()}
-        onAuxClick={(e) => e.button === 1 && edit(true)}
+
         onMouseDown={(e) => e.button === 1 && e.preventDefault()}
       >
         <div className="flex aspect-[3/2] items-center justify-center overflow-hidden bg-app">
@@ -229,5 +210,60 @@ function DefaultsPopover() {
         </div>
       </div>
     </Popover>
+  )
+}
+
+const close = () => useUI.setState({ newMapTitle: null })
+export function NewMapDialog() {
+  const title = useUI((s) => s.newMapTitle)
+  const [busy, setBusy] = useState(false)
+  const create = async (environment: 'indoors' | 'outdoors') => {
+    if (!title || busy) return
+    setBusy(true)
+    try {
+      const node = await api.createMap(title, environment)
+      await refresh()
+      useMapUI
+        .getState()
+        .set({ viewMode: 'gm', tool: environment === 'indoors' ? 'room' : 'solid', shape: 'rect', activeLayer: null, selected: [], cutter: false })
+      close()
+      useUI.getState().openMap(node.id)
+    } catch (e) {
+      failed(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog.Root
+      open={!!title}
+      onOpenChange={(open) => {
+        if (!open && !busy) close()
+      }}
+    >
+      <Dialog.Portal>
+        <Dialog.Backdrop className="fixed inset-0 z-[90] bg-app/70" />
+        <Dialog.Popup className="fixed left-1/2 top-1/2 z-[90] w-96 -translate-x-1/2 -translate-y-1/2 rounded-xl bg-panel p-4 shadow-[var(--shadow-popover)]">
+          <div className="flex items-center justify-between mb-3">
+            <Dialog.Title className="text-base font-semibold">New map</Dialog.Title>
+            <Dialog.Close render={<IconButton icon={X} label="Cancel" />} />
+          </div>
+          {(
+            [
+              ['indoors', Castle, 'Indoors', 'Carve rooms and corridors out of rock.'],
+              ['outdoors', Trees, 'Outdoors', 'Build walls on open ground.'],
+            ] as const
+          ).map(([mode, Icon, label, hint]) => (
+            <Button key={mode} variant="ghost" className="w-full h-auto justify-start gap-4 py-3 text-left" disabled={busy} onClick={() => void create(mode)}>
+              <Icon size={24} className="text-accent-text" />
+              <span>
+                {label}
+                <span className="block text-xs font-normal text-fg-muted">{hint}</span>
+              </span>
+            </Button>
+          ))}
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
   )
 }

@@ -1,7 +1,6 @@
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useState, useId, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
-  Brush,
   Circle,
   CloudFog,
   DoorOpen,
@@ -11,8 +10,10 @@ import {
   Lightbulb,
   Moon,
   MousePointer2,
-  PaintBucket,
-  PenTool,
+  Stamp,
+  SquareSlash,
+  Pencil,
+  Paintbrush,
   Pentagon,
   PersonStanding,
   RotateCcw,
@@ -31,11 +32,12 @@ import {
   EyeOff,
   type LucideIcon,
 } from 'lucide-react'
-import { TEXTURES, type MapDoc } from '@maquest/core/map'
+import { TEXTURES, texturePattern, textureId, isBuiltinTexture, type MapDoc } from '@maquest/core/map'
 import { useQuery } from '@tanstack/react-query'
 import { api, mediaUrl, isVideo } from '../../lib/api'
-import { IconButton, Segmented, Select, Popover, Tooltip, cn, floating } from '../ui'
+import { Button, IconButton, Segmented, Select, Popover, Tooltip, cn, floating } from '../ui'
 import { useMapUI, type MapTool, type Snap, type SnapTool, type TokenKind } from './mapStore'
+import { toReact } from './svgReact'
 import { TOKEN_PRESETS, patchObject } from './edit'
 
 type ToolButton = { id: MapTool; label: string; icon: LucideIcon; key: string }
@@ -49,6 +51,7 @@ export const TOOL_GROUPS: { id: string; label: string; gm?: boolean; tools: Tool
       { id: 'select', label: 'Select and move', icon: MousePointer2, key: 'V' },
       { id: 'pan', label: 'Pan (or hold Space)', icon: Hand, key: 'H' },
       { id: 'eraser', label: 'Eraser: click or drag over things to delete them', icon: Eraser, key: 'E' },
+      { id: 'note', label: 'Sketch a note', icon: Pencil, key: 'P' },
     ],
   },
   {
@@ -56,8 +59,9 @@ export const TOOL_GROUPS: { id: string; label: string; gm?: boolean; tools: Tool
     label: 'Build',
     gm: true,
     tools: [
-      { id: 'room', label: 'Room', icon: SquareDashed, key: 'R' },
-      { id: 'wall', label: 'Wall: click points, drag for curves, Enter ends', icon: BrickWall, key: 'W' },
+      { id: 'room', label: 'Carve space', icon: SquareDashed, key: 'R' },
+      { id: 'solid', label: 'Build solid walls', icon: SquareSlash, key: 'W' },
+      { id: 'wall', label: 'Wall: click points, drag for curves, Enter ends', icon: BrickWall, key: 'F' },
       { id: 'door', label: 'Door: click on a wall', icon: DoorOpen, key: 'D' },
       { id: 'light', label: 'Light', icon: Lightbulb, key: 'L' },
     ],
@@ -67,9 +71,8 @@ export const TOOL_GROUPS: { id: string; label: string; gm?: boolean; tools: Tool
     label: 'Paint',
     gm: true,
     tools: [
-      { id: 'area', label: 'Paint area: color or texture under the rooms', icon: PaintBucket, key: 'A' },
-      { id: 'brush', label: 'Brush', icon: Brush, key: 'B' },
-      { id: 'path', label: 'Path: roads, rivers, lines', icon: PenTool, key: 'P' },
+      { id: 'brush', label: 'Paint terrain', icon: Paintbrush, key: 'B' },
+      { id: 'wipe', label: 'Erase terrain', icon: Eraser, key: 'A' },
       { id: 'image', label: 'Image', icon: ImageIcon, key: 'I' },
       { id: 'label', label: 'Label', icon: Type, key: 'T' },
     ],
@@ -113,7 +116,7 @@ export function useToolKeys(active: boolean) {
 }
 
 /** The left rail: tool groups as separate floating strips; the active tool's options open beside it. */
-export function ToolRail() {
+export function ToolRail({ ink }: { ink: boolean }) {
   const tool = useMapUI((s) => s.tool)
   const viewMode = useMapUI((s) => s.viewMode)
   const setTool = useMapUI((s) => s.setTool)
@@ -123,30 +126,38 @@ export function ToolRail() {
       {groups.map((g) => {
         const tools = g.tools.filter((t) => viewMode === 'gm' || PLAY_TOOLS.has(t.id))
         return (
-          <div key={g.id} role="toolbar" aria-label={g.label} aria-orientation="vertical" className={cn(floating, 'flex flex-col gap-0.5 p-1')}>
+          <div key={g.id} role="toolbar" aria-label={g.label} aria-orientation="vertical" className={cn(floating, 'grid grid-cols-2 gap-1 p-1 w-fit')}>
             {tools.map((t) => (
               <div key={t.id} className="relative">
-                <IconButton icon={t.icon} label={t.label} shortcut={t.key} tooltipSide="right" active={tool === t.id} onClick={() => setTool(t.id)} />
-                {tool === t.id && <Flyout tool={t.id} />}
+                <IconButton
+                  className={cn('size-9 [&_svg]:size-5', tool === t.id && 'bg-accent-soft text-accent-text')}
+                  icon={t.icon}
+                  label={t.label}
+                  shortcut={t.key}
+                  tooltipSide="right"
+                  active={tool === t.id}
+                  onClick={() => setTool(t.id)}
+                />
               </div>
             ))}
           </div>
         )
       })}
+      <Flyout tool={tool} ink={ink} />
     </div>
   )
 }
 
 /** Options of a tool, beside its button (like a context menu, not a bar at the top of the screen). */
-function Flyout({ tool }: { tool: MapTool }) {
-  const body = toolOptions(tool)
+function Flyout({ tool, ink }: { tool: MapTool; ink: boolean }) {
+  const body = toolOptions(tool, ink)
   if (!body) return null
   return (
     <div
       data-map-tool-options
       role="group"
       aria-label="Tool options"
-      className={cn(floating, 'absolute top-0 left-full z-10 ml-2 flex w-max max-w-[min(26rem,calc(100vw-6rem))] flex-col gap-1.5 p-2')}
+      className={cn(floating, 'absolute top-0 left-full z-10 ml-2 flex w-max max-w-[calc(100vw-8rem)] flex-wrap items-center gap-3 p-1.5')}
     >
       {body}
     </div>
@@ -188,21 +199,16 @@ function SnapRow({ tool }: { tool: SnapTool }) {
   )
 }
 
-function toolOptions(tool: MapTool): ReactNode {
+function toolOptions(tool: MapTool, ink: boolean): ReactNode {
   switch (tool) {
+    case 'solid':
     case 'room':
       return <RoomOptions />
-    case 'area':
-      return <AreaOptions />
-    case 'brush':
+    case 'note':
       return <StrokeOptions />
-    case 'path':
-      return (
-        <>
-          <StrokeOptions />
-          <SnapRow tool="path" />
-        </>
-      )
+    case 'brush':
+    case 'wipe':
+      return <TerrainOptions ink={ink} erase={tool === 'wipe'} />
     case 'wall':
     case 'door':
     case 'light':
@@ -232,70 +238,108 @@ function ShapeRow() {
   const shape = useMapUI((s) => s.shape)
   const set = useMapUI((s) => s.set)
   return (
-    <OptionRow label="Shape">
+    <div>
       <Segmented label="Shape" value={shape} onChange={(v) => set({ shape: v })} options={SHAPES} />
-    </OptionRow>
+    </div>
   )
 }
 
 function RoomOptions() {
-  const s = useMapUI(useShallow((x) => ({ roomOp: x.roomOp, roomLight: x.roomLight })))
-  const set = useMapUI((x) => x.set)
+  const solid = useMapUI((s) => s.tool === 'solid')
+  const cutter = useMapUI((s) => s.cutter)
   return (
     <>
+      <span className="pl-1 text-xs font-medium text-fg">{solid ? 'Build walls' : 'Carve space'}</span>
       <ShapeRow />
-      <OptionRow label="Walls">
-        <Segmented
-          label="How the room joins the others (Alt flips add and subtract)"
-          value={s.roomOp}
-          onChange={(roomOp) => set({ roomOp })}
-          options={[
-            { value: 'add', label: 'Merge', showLabel: true },
-            { value: 'subtract', label: 'Cut out', showLabel: true },
-            { value: 'separate', label: 'Own walls', showLabel: true },
-          ]}
-        />
-      </OptionRow>
-      <OptionRow label="Light">
-        <Segmented
-          label="Light inside the room"
-          value={s.roomLight ?? 'auto'}
-          onChange={(v) => set({ roomLight: v === 'auto' ? null : v })}
-          options={[
-            { value: 'auto', label: 'Auto', showLabel: true },
-            { value: 'light', label: 'Lit', showLabel: true },
-            { value: 'dim', label: 'Dim', showLabel: true },
-            { value: 'dark', label: 'Dark', showLabel: true },
-          ]}
-        />
-      </OptionRow>
       <SnapRow tool="room" />
+      <Button size="md" variant={cutter ? 'primary' : 'ghost'} aria-pressed={cutter} onClick={() => useMapUI.getState().set({ cutter: !cutter })}>
+        <Stamp size={16} />
+        Stencil
+      </Button>
     </>
   )
 }
 
-function AreaOptions() {
-  const s = useMapUI(useShallow((x) => ({ op: x.op, fill: x.fill })))
-  const set = useMapUI((x) => x.set)
+function TextureSample({ texture, ink }: { texture: string; ink: boolean }) {
+  const prefix = useId()
+  if (!isBuiltinTexture(texture)) return <img loading="lazy" src={mediaUrl(texture)} alt="" className="size-full object-cover" />
+  const pattern = texturePattern({ texture }, mediaUrl, prefix, ink)
+  return (
+    <svg aria-hidden className="size-full" viewBox="0 0 3 2" preserveAspectRatio="xMidYMid slice">
+      <defs>{pattern && toReact(pattern)}</defs>
+      <rect width={3} height={2} fill={`url(#${textureId({ texture }, prefix)})`} />
+    </svg>
+  )
+}
+
+function TerrainPicker({ ink }: { ink: boolean }) {
+  const texture = useMapUI((s) => s.fill.texture)
+  const [open, setOpen] = useState(false)
+  const { data: media = [] } = useQuery({ queryKey: ['media'], queryFn: () => api.listMedia() })
+  return (
+    <Popover
+      open={open}
+      onOpenChange={setOpen}
+      align="start"
+      trigger={
+        <Button variant="subtle" aria-label="Paint texture" className="max-w-36">
+          {texture && (
+            <span className="h-5 w-8 shrink-0 overflow-hidden rounded">
+              <TextureSample texture={texture} ink={ink} />
+            </span>
+          )}
+          <span className="truncate capitalize">{texture?.replace(/^media\//, '') ?? 'Plain color'}</span>
+        </Button>
+      }
+    >
+      <div className="grid w-80 max-h-80 grid-cols-4 overflow-y-auto p-2 gap-1">
+        {[...TEXTURES, ...media.filter((m) => !isVideo(m))].map((t) => (
+          <button
+            type="button"
+            key={t}
+            aria-pressed={t === texture}
+            title={t}
+            onClick={() => {
+              useMapUI.getState().set({ fill: { texture: t } })
+              setOpen(false)
+            }}
+            className={cn('min-w-0 p-1 rounded-md hover:bg-hover focus-visible:outline-accent', t === texture && 'bg-accent-soft text-accent-text')}
+          >
+            <span className="block h-10 overflow-hidden rounded">
+              <TextureSample texture={t} ink={ink} />
+            </span>
+            <span className="block mt-1 text-xs truncate capitalize">{t.replace(/^media\//, '')}</span>
+          </button>
+        ))}
+      </div>
+    </Popover>
+  )
+}
+
+function TerrainOptions({ erase, ink }: { erase: boolean; ink: boolean }) {
+  const { fill, brushWidth, set } = useMapUI(useShallow((s) => ({ fill: s.fill, brushWidth: s.brushWidth, set: s.set })))
   return (
     <>
-      <ShapeRow />
-      <OptionRow label="Paint">
-        <ColorInput label="Paint color" value={s.fill.color ?? '#6b8f4e'} onChange={(color) => set({ fill: { ...s.fill, color } })} />
-        <TextureSelect label="Paint texture" value={s.fill.texture} onChange={(texture) => set({ fill: { ...s.fill, texture } })} />
-      </OptionRow>
-      <OptionRow label="Mode">
-        <Segmented
-          label="Paint or erase paint (Alt flips it)"
-          value={s.op}
-          onChange={(op) => set({ op })}
-          options={[
-            { value: 'add', label: 'Paint', showLabel: true },
-            { value: 'subtract', label: 'Erase paint', showLabel: true },
-          ]}
+      {!erase && (
+        <OptionRow label="Terrain">
+          <ColorInput label="Paint color" value={fill.color ?? '#6b8f4e'} onChange={(color) => set({ fill: { color } })} />
+          <TerrainPicker ink={ink} />
+        </OptionRow>
+      )}
+      <OptionRow label="Size">
+        <input
+          type="range"
+          min={0.2}
+          max={6}
+          step={0.1}
+          value={brushWidth}
+          aria-label="Brush size"
+          className="w-24 accent-accent"
+          onChange={(e) => set({ brushWidth: Number(e.target.value) })}
         />
+        <span className="tabular text-xs">{brushWidth.toFixed(1)}</span>
       </OptionRow>
-      <SnapRow tool="area" />
+      <span className="text-xs text-fg-muted">Shift-click for a line</span>
     </>
   )
 }
@@ -307,7 +351,6 @@ function StrokeOptions() {
     <>
       <OptionRow label="Stroke">
         <ColorInput label="Stroke color" value={stroke.color} onChange={(color) => set({ stroke: { ...stroke, color } })} />
-        <TextureSelect label="Stroke texture" value={stroke.texture} onChange={(texture) => set({ stroke: { ...stroke, texture } })} />
       </OptionRow>
       <OptionRow label="Width">
         <input
