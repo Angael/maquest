@@ -11,7 +11,6 @@ import {
   type Point,
   type Shape,
   type ShapedObject,
-  type Token,
 } from './schema'
 import type { z } from 'zod'
 
@@ -145,6 +144,18 @@ export function objectRegion(o: ShapedObject): Multi {
   } catch {
     return []
   }
+}
+
+/** Whether a point lies in a shape's rings (even-odd). */
+export function insideRings(rings: readonly Pair[][], x: number, y: number) {
+  let inside = false
+  for (const ring of rings)
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [xi, yi] = ring[i]
+      const [xj, yj] = ring[j]
+      if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside
+    }
+  return inside
 }
 
 // ---------- booleans ----------
@@ -293,6 +304,9 @@ export function joinPaths(a: readonly PathPoint[], b: readonly PathPoint[], merg
 
 export type Segment = [Pair, Pair]
 
+/** Whether a door stops sight and light: closed, whole and not see-through. */
+export const doorBlocks = (d: Pick<Door, 'open' | 'variant' | 'transparent' | 'broken'>) => !d.open && !d.transparent && !d.broken && d.variant !== 'window'
+
 /** Door axis endpoints in map coords. */
 export function doorEnds(d: Pick<Door, 'x' | 'y' | 'rotation' | 'width'>): Segment {
   const a = toWorld(d, { x: -d.width / 2, y: 0 })
@@ -402,6 +416,8 @@ export type WallGeometry = {
   doors: Door[]
   /** Footprint each door cuts out of walls (same order as `doors`). */
   cuts: Pair[][]
+  /** Width of the thickest wall. */
+  width: number
 }
 
 export function wallGeometry(doc: MapDoc, objects = visibleObjects(doc), floor = roomRegion(doc, objects)): WallGeometry {
@@ -421,7 +437,7 @@ export function wallGeometry(doc: MapDoc, objects = visibleObjects(doc), floor =
   }))
   // The widest cut of each door: where a closed door has to seal the gap it made.
   const widest = Math.max(width, ...wallObjects.map((o) => o.width ?? width))
-  return { rooms, walls, doors, cuts: doors.map((d) => doorCut(d, widest)) }
+  return { rooms, walls, doors, cuts: doors.map((d) => doorCut(d, widest)), width: widest }
 }
 
 /**
@@ -437,8 +453,9 @@ export function sightSegments(geo: WallGeometry): Segment[] {
   geo.rooms.forEach(add)
   for (const w of geo.walls) w.chains.forEach(add)
   geo.doors.forEach((d, i) => {
-    if (d.open || d.variant === 'window') return
-    out.push(doorEnds(d))
+    if (!doorBlocks(d)) return
+    // A door that fills a passage stops at the face of the walls beside it; sight must not slip past its ends.
+    out.push(doorEnds({ ...d, width: d.width + geo.width + 0.02 }))
     const cut = geo.cuts?.[i]
     if (cut) add([...cut, cut[0]])
   })
@@ -545,80 +562,6 @@ export function visibility(o: Point, segments: readonly Segment[], radius: numbe
   }
   if (ring.length < 3) return []
   return [[closeRing(ring)]]
-}
-
-export type Sight = {
-  /** What player tokens see right now. */
-  visible: Multi
-  /** Fully lit: bright light from lights and rooms (or the whole map) lit by daylight. */
-  bright: Multi
-  /** Lit at least dimly (contains `bright`). Only computed when the map has darkness or dimness somewhere. */
-  dim: Multi
-  /** Unlit darkness: players see it only with darkvision. */
-  dark: Multi
-  /** Ambient dimness not reached by any light (drawn darker than light's own dim edge). */
-  dusk: Multi
-  /** Whether anything on the map is not in plain daylight (else bright/dim/dark/dusk are empty). */
-  shaded: boolean
-}
-
-/**
- * The map's light as zones: the ambient light everywhere, overridden inside rooms that set their own light (in order),
- * then lights on top.
- */
-function lightZones(doc: MapDoc, objects: readonly MapObject[], segments: readonly Segment[]) {
-  const rooms = objects.filter((o): o is Extract<MapObject, { kind: 'room' }> => o.kind === 'room' && !!o.light && o.op !== 'subtract')
-  const shaded = doc.fog.ambient !== 'light' || rooms.some((r) => r.light !== 'light')
-  if (!shaded) return { shaded, bright: [] as Multi, dim: [] as Multi, dark: [] as Multi, dusk: [] as Multi }
-  const map = rectRegion(0, 0, doc.grid.cols, doc.grid.rows)
-  const zone: Record<'light' | 'dim' | 'dark', Multi> = { light: [], dim: [], dark: [] }
-  zone[doc.fog.ambient] = map
-  for (const r of rooms) {
-    const region = objectRegion(r)
-    for (const k of ['light', 'dim', 'dark'] as const) zone[k] = k === r.light ? union(zone[k], region) : difference(zone[k], region)
-  }
-  let lit: Multi = []
-  let glow: Multi = []
-  for (const l of objects) {
-    if (l.kind !== 'light') continue
-    const reach = Math.max(l.bright, l.dim)
-    if (!reach) continue
-    const los = visibility(l, segments, reach)
-    if (l.bright) lit = union(lit, intersection(los, circle(l, l.bright)))
-    glow = union(glow, los)
-  }
-  const bright = union(zone.light, lit)
-  return {
-    shaded,
-    bright,
-    dim: union(bright, zone.dim, glow),
-    dark: difference(zone.dark, glow),
-    dusk: difference(zone.dim, glow),
-  }
-}
-
-export function sight(doc: MapDoc, objects = visibleObjects(doc), geo = wallGeometry(doc, objects)): Sight {
-  const segments = sightSegments(geo)
-  const far = Math.hypot(doc.grid.cols, doc.grid.rows) + 2
-  const zones = lightZones(doc, objects, segments)
-  let visible: Multi = []
-  for (const t of doc.tokens) {
-    if (!t.player || t.hidden || !layerVisible(doc, t.layers)) continue
-    visible = union(visible, tokenSight(t, segments, far, zones.dark, zones.dim))
-  }
-  return { visible, ...zones }
-}
-
-/** What one token sees: in range and in light (`lit`, unless nothing is `dark`), plus its darkvision. */
-function tokenSight(t: Token, segments: readonly Segment[], far: number, dark: Multi, lit: Multi): Multi {
-  const range = t.vision ?? far
-  const los = visibility(t, segments, Math.max(range, t.darkvision ?? 0))
-  const inRange = t.vision === undefined ? los : intersection(los, circle(t, range))
-  if (!dark.length) return inRange
-  const seenLit = intersection(inRange, lit)
-  const darkSeen = t.darkvision ? intersection(los, circle(t, t.darkvision)) : []
-  // Players always see their own square.
-  return union(seenLit, darkSeen, circle(t, Math.max(0.5, t.size / 2), 24))
 }
 
 /** Explored fog grown by what is visible now; coordinates rounded so the file stays small. */
@@ -729,7 +672,7 @@ export function localBox(o: MapObject): Box {
       const w = Math.max(0.5, o.text.length * o.size * 0.55)
       return { x: -w / 2, y: -o.size * 0.7, w, h: o.size }
     }
-    case 'light':
+    default:
       return { x: -0.3, y: -0.3, w: 0.6, h: 0.6 }
   }
 }

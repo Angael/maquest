@@ -4,9 +4,7 @@ import { freeMapId, type Fill, type MapDoc, type MapObject, type PathPoint, type
 export type Stamp = Point & { shape: Shape; rotation: number }
 type Surface = Extract<MapObject, { kind: 'room' | 'area' }>
 
-function editable(o: Surface, layer: string | null) {
-  return !o.locked && o.op !== 'subtract' && (layer ? o.layers.length === 1 && o.layers[0] === layer : !o.layers.length)
-}
+const onLayer = (o: MapObject, layer: string | null) => (layer ? o.layers.length === 1 && o.layers[0] === layer : !o.layers.length)
 
 /** Keep the original id and metadata on the first piece. Disconnected islands can be moved independently. */
 function pieces(doc: MapDoc, source: Surface, region: Multi, taken: Set<string>): Surface[] {
@@ -26,36 +24,67 @@ function pieces(doc: MapDoc, source: Surface, region: Multi, taken: Set<string>)
 }
 
 /** Only rewrite intersected geometry on the drawing layer. Never leave an invisible cutter behind. */
-function carve(doc: MapDoc, kind: Surface['kind'], region: Multi, layer: string | null) {
+function carve(doc: MapDoc, kind: Surface['kind'], region: Multi, layer: string | null, ids = doc) {
   const taken = new Set<string>()
   const objects = doc.objects.flatMap((o): MapObject[] => {
-    if (o.kind !== kind || !editable(o, layer)) return [o]
+    if (o.kind !== kind || o.locked || o.op === 'subtract' || !onLayer(o, layer)) return [o]
     const original = objectRegion(o)
     if (!intersection(original, region).length) return [o]
-    return pieces(doc, o, difference(original, region), taken)
+    return pieces(ids, o, difference(original, region), taken)
   })
   return { ...doc, objects }
 }
 
-/** Inside a dungeon we store the excavated space. Outside we store the solid footprints. */
-export function drawStructure(doc: MapDoc, stamp: Stamp, solid: boolean, layer: string | null = null): MapDoc {
-  const room: Surface = { ...stamp, id: freeMapId(doc, 'room'), kind: 'room', op: 'add', layers: layer ? [layer] : [] }
-  const region = objectRegion(room)
-  if (!region.length) return doc
+type Room = Extract<MapObject, { kind: 'room' }>
+
+/** Shapes that overlap or share an edge become one piece when merged. */
+const joins = (a: Multi, b: Multi) => intersection(a, b).length > 0 || union(a, b).length < a.length + b.length
+
+/**
+ * Draws space or walls. Inside a dungeon we store the excavated space, outside the solid footprints. Everything the new
+ * shape overlaps or touches flows into one shape, so no trace of single rooms or cuts is left behind.
+ */
+export function drawStructure(input: MapDoc, stamp: Stamp, solid: boolean, layer: string | null = null): MapDoc {
+  const room: Room = { ...stamp, id: freeMapId(input, 'room'), kind: 'room', op: 'add', layers: layer ? [layer] : [] }
+  let region = objectRegion(room)
+  if (!region.length) return input
+  const doc = applyCuts(input, layer)
   if (solid !== (doc.environment === 'outdoors')) return carve(doc, 'room', region, layer)
-  // Preserve named, separately lit and legacy rooms. Their outlines still join in the renderer.
-  // Moving a room past an old subtract operation would fill unrelated holes back in.
+  // Cuts that stay (locked, or on other layers) still apply in order: a room moved past one would fill its hole again.
   const lastCut = doc.objects.findLastIndex((o) => o.kind === 'room' && o.op === 'subtract')
-  const merged: Multi[] = []
-  const objects = doc.objects.filter((o, index) => {
-    if (index < lastCut || o.kind !== 'room' || !editable(o, layer) || o.name || o.light || o.op !== 'add') return true
-    const existing = objectRegion(o)
-    if (!intersection(existing, region).length) return true
-    merged.push(existing)
-    room.id = o.id
-    return false
-  })
-  return { ...doc, objects: [...objects, ...(merged.length ? pieces(doc, room, union(region, ...merged), new Set()) : [room])] }
+  const rest = new Map(
+    doc.objects.flatMap((o, i) => (i > lastCut && o.kind === 'room' && !o.locked && o.op === 'add' && onLayer(o, layer) ? [[o, objectRegion(o)]] : [])),
+  )
+  const merged: Room[] = []
+  for (let grew = true; grew;) {
+    grew = false
+    for (const [o, shape] of rest)
+      if (joins(region, shape)) {
+        region = union(region, shape)
+        rest.delete(o)
+        merged.push(o)
+        grew = true
+      }
+  }
+  if (!merged.length) return { ...doc, objects: [...doc.objects, room] }
+  // The oldest piece keeps its id and place.
+  const first = doc.objects.find((o): o is Room => merged.includes(o as Room))!
+  const gone = new Set<MapObject>(merged)
+  const joined = pieces(doc, first, region, new Set())
+  return { ...doc, objects: doc.objects.flatMap((o) => (o === first ? joined : gone.has(o) ? [] : [o])) }
+}
+
+/** Older maps and agents cut holes with separate `subtract` rooms; drawing over them turns the cuts into plain outlines. */
+function applyCuts(doc: MapDoc, layer: string | null): MapDoc {
+  const cut = doc.objects.find((o): o is Room => o.kind === 'room' && o.op === 'subtract' && !o.locked && onLayer(o, layer))
+  if (!cut) return doc
+  const at = doc.objects.indexOf(cut)
+  const region = objectRegion(cut)
+  const below = carve({ ...doc, objects: doc.objects.slice(0, at) }, 'room', region, layer, doc)
+  // It also cut rooms of other layers or locked ones; those keep the operation.
+  const others = below.objects.some((o) => o.kind === 'room' && o.op !== 'subtract' && intersection(objectRegion(o), region).length)
+  if (others) return doc
+  return applyCuts({ ...doc, objects: [...below.objects, ...doc.objects.slice(at + 1)] }, layer)
 }
 
 /** A continuous round brush, even when pointer samples are far apart. */
@@ -109,7 +138,7 @@ export function regrid(doc: MapDoc, cols: number): MapDoc {
       case 'image':
         return { ...o, ...p, w: o.w * k, h: o.h * k }
       case 'light':
-        return { ...o, ...p, bright: o.bright * k, dim: o.dim * k }
+        return { ...o, ...p, radius: o.radius * k }
       case 'door':
         return { ...o, ...p, width: o.width * k }
       case 'wall':

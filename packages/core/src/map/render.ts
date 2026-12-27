@@ -1,16 +1,18 @@
 import {
   areaRegions,
-  difference,
+  insideRings,
+  objectRegion,
+  objectRings,
   roomRegion,
-  sight as computeSight,
   visibleObjects,
   wallGeometry,
+  worldBox,
   type Multi,
   type Pair,
-  type Sight,
   type WallGeometry,
 } from './geometry'
-import { layerVisible, type Fill, type MapDoc, type MapObject, type PathPoint, type Shape, type Token } from './schema'
+import { lightField, lightImage, sight as computeSight, type Sight } from './light'
+import { layerVisible, type Fill, type MapDoc, type MapObject, type PathPoint, type Point, type Shape, type Token } from './schema'
 import { h, num, svgString, type SvgEl } from './svg'
 import { hatchPattern, texturePattern, textureId, TEXTURE_COLORS, isBuiltinTexture } from './textures'
 
@@ -26,9 +28,11 @@ export type RenderOptions = {
   tokens?: boolean
   /** Fog of war: none, gm (see-through) or player (opaque). Only when the map's fog is enabled. */
   fog?: Overlay
-  /** Darkness away from lights: none, gm (faint) or player. Only when the map's ambient is not light. */
+  /** Simulated light: none, gm (see-through darkness) or player. Only when the map's light is on. */
   lighting?: Overlay
-  /** Precomputed sight (otherwise computed when fog or lighting needs it). */
+  /** Compute the light coarsely, to keep up with a drag. */
+  draft?: boolean
+  /** Precomputed sight (otherwise computed when the fog needs it). */
   sight?: Sight
   /** Unique prefix for ids (patterns, clips) when several maps share a page. */
   idPrefix?: string
@@ -78,6 +82,35 @@ export const chainD = (chains: readonly Pair[][]): string => chains.map((c) => `
 export const transformOf = (o: { x: number; y: number; rotation?: number }) =>
   `translate(${num(o.x)} ${num(o.y)})${o.rotation ? ` rotate(${num(o.rotation)})` : ''}`
 
+/** Where a tag fits best in a zone: its center, unless that lies outside or another spot is clearly roomier (L shapes). */
+function roomiest(o: Extract<MapObject, { kind: 'zone' }>): Point {
+  const rings = objectRings(o)
+  const box = worldBox(o)
+  const room = (p: Point) => (insideRings(rings, p.x, p.y) ? edgeDistance(rings, p) : -1)
+  let best = { x: box.x + box.w / 2, y: box.y + box.h / 2 }
+  let most = room(best)
+  const steps = 16
+  for (let i = 1; i < steps; i++)
+    for (let j = 1; j < steps; j++) {
+      const p = { x: box.x + (box.w * i) / steps, y: box.y + (box.h * j) / steps }
+      const space = room(p)
+      if (space > most * 1.15 + 0.01) [best, most] = [p, space]
+    }
+  return best
+}
+
+function edgeDistance(rings: readonly Pair[][], p: Point) {
+  let best = Infinity
+  for (const ring of rings)
+    ring.forEach(([ax, ay], i) => {
+      const [bx, by] = ring[(i + 1) % ring.length]
+      const len = (bx - ax) ** 2 + (by - ay) ** 2
+      const t = len ? Math.max(0, Math.min(1, ((p.x - ax) * (bx - ax) + (p.y - ay) * (by - ay)) / len)) : 0
+      best = Math.min(best, Math.hypot(p.x - ax - (bx - ax) * t, p.y - ay - (by - ay) * t))
+    })
+  return best
+}
+
 /** Paint attribute for a fill (pattern reference or color). */
 function paint(fill: Fill | undefined, prefix: string): { fill: string; 'fill-opacity'?: number } {
   if (!fill) return { fill: 'none' }
@@ -87,19 +120,63 @@ function paint(fill: Fill | undefined, prefix: string): { fill: string; 'fill-op
 }
 
 const DOOR_COLOR = '#8a5a2b'
+const GLASS_COLOR = '#cfe3ee'
+
+/** One door leaf from its hinge at (0, 0) along +x: wood, glass, or what is left after someone broke it. */
+function leaf(w: number, t: number, o: { transparent?: boolean; broken?: boolean }, line: string): SvgEl[] {
+  const look = { fill: o.transparent ? GLASS_COLOR : DOOR_COLOR, stroke: line, 'stroke-width': 0.035, 'stroke-linejoin': 'round' }
+  const y = t / 2
+  if (o.broken) {
+    // A splintered stump on the hinge, and a piece lying next to it.
+    const stump = `M0 ${num(-y)}H${num(w * 0.34)}L${num(w * 0.24)} ${num(-y * 0.3)}L${num(w * 0.4)} ${num(y * 0.2)}L${num(w * 0.28)} ${num(y)}H0Z`
+    const piece = `M0 ${num(-y)}L${num(w * 0.1)} 0L${num(-w * 0.03)} ${num(y)}H${num(w * 0.3)}L${num(w * 0.24)} 0L${num(w * 0.36)} ${num(-y)}Z`
+    return [h('path', { d: stump, ...look }), h('path', { d: piece, transform: `translate(${num(w * 0.56)} ${num(t * 1.1)}) rotate(24)`, ...look })]
+  }
+  const bars = o.transparent
+    ? Array.from(
+        { length: Math.max(1, Math.round(w / 0.3) - 1) },
+        (_, i, all = Math.max(2, Math.round(w / 0.3))) => `M${num((w * (i + 1)) / all)} ${num(-y)}V${num(y)}`,
+      )
+    : []
+  return [
+    h('rect', { x: 0, y: num(-y), width: num(w), height: num(t), ...look }),
+    bars.length ? h('path', { d: bars.join(''), stroke: line, 'stroke-width': 0.03 }) : null,
+  ].filter((e) => e !== null)
+}
 
 function door(o: Extract<MapObject, { kind: 'door' }>, wall: { color: string; width: number }, edit: boolean): SvgEl {
   const w = o.width
   const t = Math.max(0.12, wall.width * 0.7)
   const base = { 'data-id': o.id, 'data-kind': 'door', transform: transformOf(o) }
-  if (o.variant === 'secret' && !edit && !o.open)
+  if (o.variant === 'secret' && !edit && !o.open && !o.broken)
     return h('path', { ...base, d: `M${num(-w / 2)} 0H${num(w / 2)}`, stroke: wall.color, 'stroke-width': wall.width, 'stroke-linecap': 'round' })
   if (o.variant === 'window')
     return h(
       'g',
       base,
-      h('rect', { x: num(-w / 2), y: num(-t / 2), width: num(w), height: num(t), fill: '#cfe3ee', stroke: wall.color, 'stroke-width': 0.04 }),
-      h('path', { d: `M${num(-w / 2)} 0H${num(w / 2)}`, stroke: wall.color, 'stroke-width': 0.03 }),
+      h('rect', {
+        x: num(-w / 2),
+        y: num(-t / 2),
+        width: num(w),
+        height: num(t),
+        fill: o.broken ? 'transparent' : GLASS_COLOR,
+        stroke: wall.color,
+        'stroke-width': 0.04,
+      }),
+      // Broken: shards left in the frame.
+      o.broken
+        ? h('path', {
+            d: [-1, 1]
+              .map(
+                (s) =>
+                  `M${num((s * w) / 2)} ${num(-t / 2)}L${num(s * w * 0.3)} ${num(-t * 0.1)}L${num(s * w * 0.38)} ${num(t * 0.1)}L${num(s * w * 0.24)} ${num(t * 0.35)}L${num((s * w) / 2)} ${num(t / 2)}Z`,
+              )
+              .join(''),
+            fill: GLASS_COLOR,
+            stroke: wall.color,
+            'stroke-width': 0.03,
+          })
+        : h('path', { d: `M${num(-w / 2)} 0H${num(w / 2)}`, stroke: wall.color, 'stroke-width': 0.03 }),
     )
   const leaves = o.variant === 'double' ? [-1, 1] : [-1]
   const leafW = o.variant === 'double' ? w / 2 : w
@@ -108,21 +185,7 @@ function door(o: Extract<MapObject, { kind: 'door' }>, wall: { color: string; wi
     // Hinge at the leaf's outer end; an open leaf swings 80° away from the wall.
     const hinge = side * (w / 2)
     const angle = o.open ? side * -80 : 0
-    parts.push(
-      h(
-        'g',
-        { transform: `translate(${num(hinge)} 0) rotate(${angle})` },
-        h('rect', {
-          x: side < 0 ? 0 : num(-leafW),
-          y: num(-t / 2),
-          width: num(leafW),
-          height: num(t),
-          fill: DOOR_COLOR,
-          stroke: wall.color,
-          'stroke-width': 0.035,
-        }),
-      ),
-    )
+    parts.push(h('g', { transform: `translate(${num(hinge)} 0) rotate(${angle})${side < 0 ? '' : ' scale(-1 1)'}` }, ...leaf(leafW, t, o, wall.color)))
   }
   if (edit && o.variant === 'secret') parts.push(h('text', { x: 0, y: num(-t), 'font-size': 0.35, 'text-anchor': 'middle', fill: '#c2410c' }, 'S'))
   return h('g', base, ...parts)
@@ -173,7 +236,8 @@ function token(t: Token, prefix: string, href: (src: string) => string): SvgEl {
   )
 }
 
-const isClosedShape = (shape: Shape) => shape.type !== 'path' || shape.closed
+type Wall = Extract<MapObject, { kind: 'wall' }>
+const isSolid = (o: MapObject): o is Wall => o.kind === 'wall' && !!(o.solid || o.fill) && (o.shape.type !== 'path' || o.shape.closed)
 
 /** A wall line: its color at full width, with the material texture inside so the wall still reads as an edge. */
 function wallStroke(d: string, color: string, width: number, texture: string | undefined, prefix: string, attrs: Record<string, string>): SvgEl[] {
@@ -269,8 +333,8 @@ export function renderMap(doc: MapDoc, opts: RenderOptions = {}): Scene {
   const floor = roomRegion(doc, objects)
   const geometry = wallGeometry(doc, objects, floor)
   const fogOn = doc.fog.enabled && (opts.fog ?? 'none') !== 'none'
-  const lightOn = (opts.lighting ?? 'none') !== 'none' && (doc.fog.ambient !== 'light' || objects.some((o) => o.kind === 'room' && !!o.light))
-  const sight = opts.sight ?? (fogOn || lightOn ? computeSight(doc, objects, geometry) : undefined)
+  const lightOn = (opts.lighting ?? 'none') !== 'none' && doc.light.enabled
+  const sight = opts.sight ?? (fogOn ? computeSight(doc, objects, geometry) : undefined)
 
   // Patterns for every textured fill in use.
   const fills: Fill[] = [doc.style.background, doc.style.floor]
@@ -351,21 +415,6 @@ export function renderMap(doc: MapDoc, opts: RenderOptions = {}): Scene {
       )
     }
   }
-  if (edit)
-    for (const o of objects)
-      if (o.kind === 'room')
-        rooms.push(
-          h('path', {
-            'data-id': o.id,
-            'data-kind': 'room',
-            d: shapeD(o.shape),
-            transform: transformOf(o),
-            fill: 'transparent',
-            'fill-rule': 'evenodd',
-            ...(o.op === 'subtract' ? { stroke: '#c2410c', 'stroke-width': 0.04, 'stroke-dasharray': '0.15 0.1' } : {}),
-          }),
-        )
-
   const decor: SvgEl[] = []
   for (const o of objects) {
     if (o.kind === 'path') {
@@ -444,12 +493,21 @@ export function renderMap(doc: MapDoc, opts: RenderOptions = {}): Scene {
 
   const wall = doc.style.wall
   const walls: SvgEl[] = []
-  // Solid structures (closed walls with a fill: roofs, cliffs, boulders) sit under every wall line.
-  for (const o of objects)
-    if (o.kind === 'wall' && o.fill && isClosedShape(o.shape))
-      walls.push(
-        h('path', { 'data-id': o.id, 'data-kind': 'wall', d: shapeD(o.shape), transform: transformOf(o), 'fill-rule': 'evenodd', ...paint(o.fill, prefix) }),
-      )
+  // Solid structures sit under every wall line: pillars and rock hatched like all walls, roofs with their own fill.
+  for (const o of objects) {
+    if (!isSolid(o)) continue
+    const body = { 'data-id': o.id, 'data-kind': 'wall', d: shapeD(o.shape), transform: transformOf(o), 'fill-rule': 'evenodd' }
+    if (o.fill) {
+      walls.push(h('path', { ...body, ...paint(o.fill, prefix) }))
+      continue
+    }
+    patterns.set(hatch, hatchPattern(hatch, wall.color))
+    walls.push(
+      h('path', { ...body, fill: doc.style.background.color ?? '#ffffff' }),
+      // Drawn in map space, so the strokes line up with the hatching around it.
+      h('path', { d: multiD(objectRegion(o)), 'fill-rule': 'evenodd', fill: `url(#${hatch})`, 'pointer-events': 'none' }),
+    )
+  }
   if (geometry.rooms.length) walls.push(...wallStroke(chainD(geometry.rooms), wall.color, wall.width, wall.texture, prefix, {}))
   for (const w of geometry.walls)
     walls.push(
@@ -487,36 +545,58 @@ export function renderMap(doc: MapDoc, opts: RenderOptions = {}): Scene {
       ),
     )
 
+  // Handles for the light in the editor: a lamp per source, a percent tag in the middle of each zone.
   const lights = edit
-    ? objects
-        .filter((o): o is Extract<MapObject, { kind: 'light' }> => o.kind === 'light')
-        .map((o) =>
+    ? objects.flatMap((o) => {
+        const base = { 'data-id': o.id, 'data-kind': o.kind, transform: transformOf(o) }
+        if (o.kind === 'light')
+          return [
+            h(
+              'g',
+              base,
+              h('circle', { r: 0.28, fill: o.color, 'fill-opacity': 0.9, stroke: '#3b2a10', 'stroke-width': 0.04 }),
+              h('circle', { r: 0.12, fill: '#ffffff' }),
+            ),
+          ]
+        if (o.kind !== 'zone') return []
+        const tag = roomiest(o)
+        return [
+          h('path', {
+            d: shapeD(o.shape),
+            transform: base.transform,
+            fill: 'none',
+            stroke: '#ffd27a',
+            'stroke-width': 1,
+            'stroke-dasharray': '2 5',
+            'vector-effect': 'non-scaling-stroke',
+            'pointer-events': 'none',
+          }),
           h(
             'g',
-            { 'data-id': o.id, 'data-kind': 'light', transform: transformOf(o) },
-            h('circle', { r: 0.28, fill: o.color, 'fill-opacity': 0.9, stroke: '#3b2a10', 'stroke-width': 0.04 }),
-            h('circle', { r: 0.12, fill: '#ffffff' }),
+            { ...base, transform: `translate(${num(tag.x)} ${num(tag.y)})` },
+            h('rect', { x: -0.65, y: -0.3, width: 1.3, height: 0.6, rx: 0.3, fill: '#1c1917', 'fill-opacity': 0.88, stroke: '#ffd27a', 'stroke-width': 0.03 }),
+            h('text', { y: 0.13, 'text-anchor': 'middle', 'font-size': 0.36, 'font-family': 'Inter, sans-serif', fill: '#ffffff' }, `${Math.round(o.level)}%`),
           ),
-        )
+        ]
+      })
     : []
 
   const overlays: SvgEl[] = []
-  if (lightOn && sight?.shaded) {
-    // Darkness, unlit ambient dimness, then the dim edge of lights; the GM sees it all a little lighter.
-    const k = opts.lighting === 'gm' ? 0.55 : 1
-    const shade = (region: Multi, opacity: number) =>
-      region.length &&
-      overlays.push(h('path', { d: multiD(region), fill: '#05070d', 'fill-opacity': num(opacity * k), 'fill-rule': 'evenodd', 'pointer-events': 'none' }))
-    shade(sight.dark, 0.8)
-    shade(sight.dusk, 0.45)
-    shade(difference(sight.dim, sight.bright, sight.dark, sight.dusk), 0.25)
-  }
+  if (lightOn)
+    overlays.push(
+      h('image', {
+        'data-light': '1',
+        href: lightImage(lightField(doc, objects, geometry, opts.draft), opts.lighting === 'gm' ? 0.68 : 0.88),
+        width: cols,
+        height: rows,
+        preserveAspectRatio: 'none',
+        'pointer-events': 'none',
+      }),
+    )
   if (fogOn && sight) {
     const explored = doc.fog.explored as Multi
     const player = opts.fog === 'player'
-    const solids = objects
-      .filter((o): o is Extract<MapObject, { kind: 'wall' }> => o.kind === 'wall' && !!o.fill && isClosedShape(o.shape))
-      .map((o) => ({ d: shapeD(o.shape), transform: transformOf(o) }))
+    const solids = objects.filter(isSolid).map((o) => ({ d: shapeD(o.shape), transform: transformOf(o) }))
     overlays.push(fogOverlay(cols, rows, explored, sight.visible, player, prefix, solids))
   }
 
@@ -556,8 +636,8 @@ export function renderMap(doc: MapDoc, opts: RenderOptions = {}): Scene {
       grid,
       h('g', { 'data-band': 'walls' }, ...walls),
       h('g', { 'data-band': 'labels' }, ...labels),
-      h('g', { 'data-band': 'lights' }, ...lights),
       ...overlays,
+      h('g', { 'data-band': 'lights' }, ...lights),
       h('g', { 'data-band': 'tokens' }, ...tokens),
     ),
   )

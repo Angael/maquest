@@ -7,7 +7,10 @@ import { Project } from './project'
 import {
   type MapDoc,
   applyMapOps,
+  doorSpot,
   drawStructure,
+  lightField,
+  moveDoorEnd,
   paintTerrain,
   regrid,
   areaRegions,
@@ -100,12 +103,15 @@ test('fog: a player inside a closed room sees only the room; explored grows', ()
 test('fog: in the dark a player sees only lit areas and darkvision', () => {
   const doc = edit(emptyMap(), [
     { op: 'token', set: { name: 'Hero', x: 5.5, y: 5.5, player: true, darkvision: 2 } },
-    { op: 'add', object: { kind: 'light', x: 15.5, y: 5.5, bright: 1, dim: 2 } },
-    { op: 'fog', enabled: true, ambient: 'dark' },
+    { op: 'add', object: { kind: 'light', x: 15.5, y: 5.5, radius: 3 } },
+    { op: 'light', enabled: true, ambient: 0 },
+    { op: 'fog', enabled: true },
   ])
   const seen = area(sight(doc).visible)
-  // darkvision circle (π·4) + light circle (π·4)
-  assert.ok(Math.abs(seen - 8 * Math.PI) < 1, `saw ${seen}`)
+  // The darkvision circle, plus the light and a little of its glow.
+  assert.ok(seen > Math.PI * (4 + 6) && seen < Math.PI * (4 + 25), `saw ${seen}`)
+  // Without the simulation everything is evenly lit.
+  assert.ok(area(sight(edit(doc, [{ op: 'light', enabled: false }])).visible) > 500)
 })
 
 test('a separate room keeps its own walls inside another room', () => {
@@ -127,30 +133,155 @@ test('a separate room keeps its own walls inside another room', () => {
   assert.ok(seen > 14 && seen < 16.5, `saw ${seen}`)
 })
 
-test('rooms override the ambient light inside them', () => {
-  const base = edit(emptyMap(), [
-    { op: 'add', object: { kind: 'room', x: 5, y: 5, shape: { type: 'rect', w: 4, h: 4 }, light: 'light' } },
-    { op: 'add', object: { kind: 'room', x: 20, y: 5, shape: { type: 'rect', w: 4, h: 4 }, light: 'dark' } },
-    { op: 'add', object: { kind: 'door', x: 5, y: 3, rotation: 0, open: true } },
-    { op: 'add', object: { kind: 'door', x: 20, y: 3, rotation: 0, open: true } },
-    { op: 'fog', enabled: true, ambient: 'dark' },
+const levelAt = (doc: MapDoc, x: number, y: number) => {
+  const f = lightField(doc)
+  return f.level[Math.floor((y / doc.grid.rows) * f.h) * f.w + Math.floor((x / doc.grid.cols) * f.w)]
+}
+
+test('light zones set the level of a room, and it only leaks through open or see-through doors', () => {
+  const doc = edit(emptyMap(), [
+    { op: 'add', object: { kind: 'room', x: 5, y: 5, shape: { type: 'rect', w: 4, h: 4 } } },
+    { op: 'add', object: { kind: 'zone', x: 5, y: 5, shape: { type: 'rect', w: 4, h: 4 }, level: 80 } },
+    { op: 'add', object: { kind: 'door', id: 'd', x: 5, y: 3 } },
+    { op: 'light', enabled: true, ambient: 0 },
+    { op: 'fog', enabled: true },
+    { op: 'token', set: { name: 'Hero', x: 5.5, y: 0.5, player: true } },
   ])
-  // Night outside, a lit tavern: the player in the street sees into the tavern through its open door, nothing else.
-  const night = sight(edit(base, [{ op: 'token', set: { name: 'Hero', x: 5.5, y: 0.5, player: true } }]))
-  assert.ok(area(intersection(night.visible, rectRegion(3, 3, 4, 4))) > 0.5)
-  assert.ok(area(night.visible) < 20)
-  const cellar = sight(edit(base, [{ op: 'token', set: { name: 'Hero', x: 20.5, y: 0.5, player: true } }]))
-  assert.ok(area(intersection(cellar.visible, rectRegion(18, 3, 4, 4))) < 0.01)
-  // Daylight outside, a dark cellar: everything but the cellar.
-  const day = sight(
-    edit(base, [
-      { op: 'fog', ambient: 'light' },
-      { op: 'token', set: { name: 'Hero', x: 12.5, y: 1.5, player: true } },
-    ]),
+  assert.ok(Math.abs(levelAt(doc, 5, 5) - 0.8) < 0.01)
+  assert.ok(levelAt(doc, 5, 2.5) < 0.001, 'a closed door keeps the light in')
+  assert.ok(area(intersection(sight(doc).visible, rectRegion(3, 3, 4, 4))) < 0.01)
+  for (const set of [{ open: true }, { transparent: true }, { broken: true }, { variant: 'window' }]) {
+    const lit = edit(doc, [{ op: 'update', id: 'd', set }])
+    assert.ok(levelAt(lit, 5, 2.5) > 0.05, JSON.stringify(set))
+    // From the dark street a player sees into the lit tavern.
+    assert.ok(area(intersection(sight(lit).visible, rectRegion(3, 3, 4, 4))) > 0.5, JSON.stringify(set))
+  }
+})
+
+test('light fades with distance and creeps around a corner it does not shine on, never through walls', () => {
+  const doc = drawStructure(
+    drawStructure(
+      edit(emptyMap(), [
+        { op: 'light', enabled: true, ambient: 0 },
+        { op: 'add', object: { kind: 'light', x: 5.5, y: 5.5, radius: 9 } },
+        { op: 'add', object: { kind: 'room', x: 5.5, y: 5.5, shape: { type: 'rect', w: 5, h: 5 } } },
+      ]),
+      { x: 10, y: 5.5, rotation: 0, shape: { type: 'rect', w: 4, h: 1 } },
+      false,
+    ),
+    { x: 11.5, y: 8, rotation: 0, shape: { type: 'rect', w: 1, h: 5 } },
+    false,
   )
-  assert.ok(area(intersection(day.visible, rectRegion(18, 3, 4, 4))) < 0.01)
-  assert.ok(area(day.visible) > 100)
-  assert.ok(day.shaded)
+  assert.ok(levelAt(doc, 6, 5.5) > levelAt(doc, 7.5, 5.5))
+  assert.ok(levelAt(doc, 7.5, 5.5) > levelAt(doc, 10, 5.5))
+  // Around the corner: dimmer and dimmer, but not black.
+  assert.ok(levelAt(doc, 11.5, 7) > 0.02)
+  assert.ok(levelAt(doc, 11.5, 7) > levelAt(doc, 11.5, 9.5))
+  assert.ok(levelAt(doc, 9.5, 8) < 0.001)
+  assert.match(mapSvg(doc, { lighting: 'player' }), /data:image\/png;base64/)
+  assert.doesNotMatch(mapSvg(doc), /data:image/)
+})
+
+test('older maps with light levels and lit rooms open as percent levels and zones', () => {
+  const p = tmp()
+  const n = p.createNode({ type: 'map', title: 'Old' })
+  const file = path.join(p.root, 'maps', `${n.id}.map.json`)
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      objects: [
+        { id: 'room1', kind: 'room', x: 5, y: 5, shape: { type: 'rect', w: 4, h: 4 }, op: 'add', light: 'dim' },
+        { id: 'light1', kind: 'light', x: 5, y: 5, bright: 4, dim: 8 },
+      ],
+      fog: { enabled: true, ambient: 'dark' },
+    }),
+  )
+  const doc = p.readMap(n.id)
+  assert.deepEqual(doc.light, { enabled: true, ambient: 0 })
+  assert.deepEqual(
+    doc.objects.map((o) => [o.id, o.kind, 'level' in o && o.level, 'radius' in o && o.radius]),
+    [
+      ['room1', 'room', false, false],
+      ['light1', 'light', 100, 8],
+      ['room1-light', 'zone', 40, false],
+    ],
+  )
+  // Reading what was written changes nothing more.
+  p.writeMap(n.id, doc)
+  assert.deepEqual(p.readMap(n.id), doc)
+})
+
+const line = (id: string, x: number, y: number, dx: number, dy: number) => ({
+  op: 'add' as const,
+  object: {
+    kind: 'wall',
+    id,
+    x,
+    y,
+    shape: {
+      type: 'path',
+      points: [
+        { x: 0, y: 0 },
+        { x: dx, y: dy },
+      ],
+    },
+  },
+})
+
+test('doors fill corridors and gaps, sit at the mouth, and leave no slit for sight', () => {
+  const base = edit(emptyMap(), [{ op: 'add', object: { kind: 'room', x: 5, y: 5, shape: { type: 'rect', w: 6, h: 6 } } }])
+  const doc = drawStructure(base, { x: 11, y: 5, rotation: 0, shape: { type: 'rect', w: 6, h: 2 } }, false)
+  const spot = (x: number, y: number) => doorSpot(wallGeometry(doc), { x, y }, 0.25)
+  // The corridor starts at x = 8 and is two cells wide.
+  assert.deepEqual(spot(8.4, 5.3), { x: 8, y: 5, rotation: 90, width: 1.75 })
+  assert.deepEqual(spot(7.8, 4.9), { x: 8, y: 5, rotation: 90, width: 1.75 })
+  assert.deepEqual(spot(11.1, 5.2), { x: 11, y: 5, rotation: 90, width: 1.75 })
+  // On the wall of the room it is a plain door.
+  assert.deepEqual(spot(4.3, 2.1), { x: 4.5, y: 2, rotation: 0 })
+  assert.equal(spot(20, 15), null)
+  const shut = edit(doc, [
+    { op: 'add', object: { kind: 'door', ...spot(8.4, 5.3) } },
+    { op: 'token', set: { name: 'A', x: 5, y: 5, player: true } },
+  ])
+  assert.equal(area(intersection(sight(shut).visible, rectRegion(8.1, 3, 10, 5))), 0)
+  const open = edit(shut, [{ op: 'update', id: 'door1', set: { open: true } }])
+  // An open door leaf throws no shadow: the player sees the corridor as if there was no door.
+  assert.ok(Math.abs(area(sight(open).visible) - area(sight(edit(open, [{ op: 'remove', ids: ['door1'] }])).visible)) < 1e-6)
+
+  // A gap left between two free walls, at any angle.
+  const walls = edit(emptyMap(), [line('a', 2, 2, 3, 3), line('b', 6, 6, 3, 3)])
+  const gap = doorSpot(wallGeometry(walls), { x: 5.4, y: 5.6 }, 0.25)!
+  assert.deepEqual([gap.x, gap.y, gap.rotation], [5.5, 5.5, 45])
+  assert.ok(Math.abs(gap.width! - (Math.SQRT2 - 0.25)) < 0.01)
+})
+
+test('dragging one end of a door keeps the other end in place', () => {
+  const next = moveDoorEnd({ x: 5, y: 5, rotation: 0, width: 2 }, 1, { x: 4, y: 8 })
+  assert.deepEqual(next, { x: 4, y: 6.5, rotation: 90, width: 3 })
+  const other = moveDoorEnd({ x: 5, y: 5, rotation: 0, width: 2 }, -1, { x: 3, y: 5 })
+  assert.deepEqual(other, { x: 4.5, y: 5, rotation: 0, width: 3 })
+})
+
+const rect = (x: number, y: number, w: number, h: number) => ({ x, y, rotation: 0, shape: { type: 'rect' as const, w, h } })
+
+test('drawn spaces that touch or overlap become one shape, older cuts included', () => {
+  let doc = drawStructure(emptyMap(), rect(3, 3, 4, 4), false)
+  doc = drawStructure(doc, rect(12, 3, 4, 4), false)
+  assert.equal(doc.objects.length, 2)
+  // The corridor only shares edges with both rooms.
+  doc = drawStructure(doc, rect(7.5, 3, 5, 1), false)
+  assert.equal(doc.objects.length, 1)
+  assert.equal(area(roomRegion(doc)), 37)
+  const cut = edit(doc, [{ op: 'add', object: { kind: 'room', op: 'subtract', ...rect(3, 3, 1, 1) } }])
+  const next = drawStructure(cut, rect(20, 10, 2, 2), false)
+  assert.ok(next.objects.every((o) => o.kind === 'room' && o.op === 'add'))
+  assert.equal(area(roomRegion(next)), 40)
+})
+
+test('a solid closed wall is hatched like the rock around rooms', () => {
+  const doc = edit(emptyMap(), [{ op: 'add', object: { kind: 'wall', solid: true, x: 5, y: 5, shape: { type: 'rect', w: 2, h: 2 } } }])
+  assert.match(mapSvg(doc), /url\(#hatching\)/)
+  assert.doesNotMatch(mapSvg(doc), /tex-/)
 })
 
 test('ruler: line and traced cells with diagonal rules', () => {
