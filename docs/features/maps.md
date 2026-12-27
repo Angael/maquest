@@ -47,12 +47,14 @@ feature can continue across conversations and agents. Branch for the first itera
   - `door` — sits on a wall; cuts the wall, blocks sight while closed.
   - `image` — media file placed on the map.
   - `label` — text.
-  - `light` — light source with bright/dim radius.
+  - `light` — light source with `level` (%) and `radius`.
+  - `zone` — base light level (%) inside a shape.
 - Shapes: `rect` (w, h, corner radius), `ellipse` (rx, ry), `path` (points with optional bezier handles, open or
   closed). Every object has `x`, `y`, `rotation`.
 - `tokens`: name, cell position, size, color, optional linked node (character), `vision` (radius in grid units,
   darkvision), `player` (reveals fog).
-- `fog`: `enabled`, `ambient` (`light` / `dim` / `dark`), `explored` polygons (merged as players move), reset.
+- `light`: `enabled`, `ambient` (0-100 %).
+- `fog`: `enabled`, `explored` polygons (merged as players move), reset.
 
 ### Geometry
 
@@ -61,7 +63,7 @@ feature can continue across conversations and agents. Branch for the first itera
 - Booleans use `polygon-clipping` (union / difference / intersection). The renderer evaluates legacy and agent operations
   in order. Drawing tools bake edits into the affected paths.
 - Vision: ray-cast visibility polygon from each player token against wall segments (room outlines, walls, closed
-  doors), clipped to the vision radius; lit areas come from lights' own visibility polygons when ambient is dark.
+  doors), clipped to the vision radius and to where the simulated light is strong enough (see Phase 5).
 
 ### MCP
 
@@ -132,6 +134,24 @@ Phase 1 is implemented on branch `feat/map-maker`. All requirements above have a
 - Sketch notes (P), line walls (F), terrain brush (B) and terrain eraser (A). Shift-click extends a terrain stroke with an arrow preview. Ink-saving mode keeps built-in patterns on white in the editor and exports.
 - Edge handles resize the frame or rescale content and fog for a new cell count. Grid size still specifies export resolution.
 
+### Phase 5 (light, doors, one space)
+
+- **Space is drawn, not picked.** Rooms can't be selected or erased one by one. A drawing merges with everything it overlaps or
+  touches (`drawStructure`), and older `subtract` rooms on the layer are baked into plain outlines. Ctrl+A still moves everything.
+- **Light simulation** (core `light.ts`): `light { enabled, ambient 0-100 }`, `light` objects with `level` and `radius`, `zone`
+  objects with a base `level`. Direct light has soft shadows; a screened diffusion with walls as barriers carries it around corners
+  and out of doors. The result is a small PNG laid over the SVG. Drags use a coarse draft, release computes the full picture.
+  Players see where the level is above `SEEN_LEVEL` (7%) or with darkvision. Old `fog.ambient`, `bright`/`dim` and `room.light`
+  are upgraded when a map is read (`upgradeMap`).
+- **Doors** (core `doors.ts`): `doorSpot` fills corridors and gaps and snaps to their mouth, else to the nearest wall. Moving a
+  door snaps the same way; dragging an end keeps the other end. `transparent` and `broken` doors let sight and light through. The
+  switches float around the selected door (`DoorMenu.tsx`); O opens and closes.
+- Wall lines are straight (curve handles are gone from the editor; old curves still draw). `solid` closed walls use the hatching.
+- Resizing and drawing: Shift keeps proportions, Alt works from the center, Ctrl flips snapping, also when pressed mid-drag.
+  Rotation is free, Shift snaps to 15°. Shift while moving keeps one axis.
+- Tool options are a vertical panel level with the active tool. Single-letter shortcuts show on the buttons.
+- Keys reach the map while a checkbox, slider, color or list has focus (`ownsKey`); undo is queued behind saves in flight.
+
 ### Known gaps (next candidates)
 
 - No in-editor clipboard (copy/paste between maps); duplicate (Ctrl+D) only.
@@ -162,3 +182,5 @@ Phase 1 is implemented on branch `feat/map-maker`. All requirements above have a
   all and fit for the map. Right-click still cancels a line, shape or drag in progress. Map tabs and map cards gained
   menus too (close others/right/all, play, background tab, rename, show file).
 - 2026-12-27 — Reworked map creation, navigation, drawing, terrain, print patterns, wall hatching and grid handles. Added geometry and Electron coverage.
+- 2026-12-27 — Phase 5: simulated light with percent levels and zones, doors that fill passages with switches around them, spaces
+  that always merge, straight wall lines, graphics-app resize modifiers, vertical tool options, undo with focused controls.
