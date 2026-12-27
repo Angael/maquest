@@ -40,6 +40,25 @@ export const VIEWS: { id: View; label: string; icon: typeof Network }[] = [
 ]
 
 export function TopBar() {
+  const playing = useUI((s) => s.mode === 'player')
+  return playing ? <PlayBar /> : <EditBar />
+}
+
+/** The players' title bar: which game this is and the way out. */
+function PlayBar() {
+  const { data: current } = useCurrent()
+  const leave = useLeaveProject()
+  return (
+    <TitleBar>
+      <Logo className="ml-1 size-5 shrink-0" />
+      <span className="min-w-0 truncate text-sm font-medium text-fg">{current?.config.name}</span>
+      <IconButton icon={LogOut} size="sm" label="Close project" onClick={() => void leave()} />
+      <div className="flex-1" />
+    </TitleBar>
+  )
+}
+
+function EditBar() {
   return (
     <TitleBar>
       <ProjectMenu />

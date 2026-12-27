@@ -30,17 +30,12 @@ export function addObject(doc: MapDoc, input: Record<string, unknown> & { kind: 
   return { doc: { ...doc, objects: [...doc.objects, object] }, id }
 }
 
-/**
- * What a new token of each kind starts with. Sight is unlimited where it is lit (absent `vision`), as in most VTTs and
- * in D&D. Player characters also start with darkvision 60 ft (12 cells), the most common range among player races,
- * so they are not blind on a dark map; the GM removes it for humans. Enemies and NPCs never reveal the fog, so their
- * vision only matters once the GM changes them.
- */
+/** What a new token of each kind starts with. Only player characters reveal the fog. */
 export const TOKEN_PRESETS = {
-  player: { name: 'Player', color: '#3f8f5a', player: true, darkvision: 12 },
+  player: { name: 'Player', color: '#3f8f5a', player: true },
   enemy: { name: 'Enemy', color: '#b8322a', player: false },
   npc: { name: 'NPC', color: '#3a73b8', player: false },
-} as const satisfies Record<TokenKind, { name: string; color: string; player: boolean; darkvision?: number }>
+} as const satisfies Record<TokenKind, { name: string; color: string; player: boolean }>
 
 /** A new token of a kind, named "<Kind> <n>", snapped so it covers whole cells unless `free`. */
 export function addToken(doc: MapDoc, at: Point, layer: string | null, kind: TokenKind = 'player', free = false): { doc: MapDoc; id: string } {
@@ -137,7 +132,8 @@ export function withLight(doc: MapDoc): MapDoc {
  */
 export function ownsKey(e: KeyboardEvent): boolean {
   if (!(e.target instanceof Element)) return false
-  if (e.target.closest('[role="menu"], [role="dialog"], [contenteditable]')) return true
+  // The light panel floats over the map it changes, so undo and tools keep working in it.
+  if (e.target.closest('[role="menu"], [role="dialog"]:not([data-map-light]), [contenteditable]')) return true
   const field = e.target.closest('input, textarea, select')
   if (!field) return false
   const mod = e.ctrlKey || e.metaKey

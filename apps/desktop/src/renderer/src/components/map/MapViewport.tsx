@@ -12,6 +12,8 @@ import {
 import { useShallow } from 'zustand/react/shallow'
 import {
   drawStructure,
+  extendMap,
+  insideRings,
   paintTerrain,
   regrid,
   shapeD,
@@ -38,6 +40,8 @@ import {
   toLocal,
   toWorld,
   traceCell,
+  texturePattern,
+  textureId,
   transformOf,
   worldBox,
   pointsD,
@@ -51,7 +55,8 @@ import {
 import { toast } from 'sonner'
 import { api, mediaUrl } from '../../lib/api'
 import { toReact } from './svgReact'
-import { DoorMenu } from './DoorMenu'
+import { ThingMenu, isThing } from './ThingMenu'
+import { useUI } from '../../lib/store'
 import { moveSnap, snapOf, useMapUI } from './mapStore'
 import {
   ownsKey,
@@ -68,7 +73,7 @@ import {
   withExplored,
   withLight,
 } from './edit'
-import { ArrowDown, ArrowUp, BoxSelect, BringToFront, CopyPlus, DoorOpen, Layers, Maximize, SendToBack, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, BoxSelect, BringToFront, CopyPlus, DoorOpen, Layers, Lightbulb, LightbulbOff, Maximize, SendToBack, Trash2 } from 'lucide-react'
 import { openContextMenu } from '../ContextMenu'
 import { useRightDragPan } from '../../lib/rightDragPan'
 import { Button, floating, cn, MenuItem, MenuLabel, MenuSeparator, MenuSub } from '../ui'
@@ -82,7 +87,7 @@ type Gesture =
   | { type: 'resize'; id: string; handle: number; base: MapDoc }
   | { type: 'vertex'; id: string; index: number; base: MapDoc }
   | { type: 'stencil'; start: Point; base: Stamp; rotate: boolean; handle?: number }
-  | { type: 'edge'; field: 'rows' | 'cols' | 'density'; start: Point }
+  | { type: 'edge'; field: Edge; start: Point }
   | { type: 'shape'; start: Point; zone?: boolean }
   | { type: 'freehand'; points: Point[] }
   | { type: 'pen'; from: Point }
@@ -93,7 +98,9 @@ type Gesture =
   | { type: 'doorEnd'; id: string; side: -1 | 1; base: MapDoc }
 
 /** What a ring handle on the map changes. */
-type RadiusField = 'size' | 'vision' | 'darkvision' | 'radius'
+type RadiusField = 'size' | 'radius'
+/** The handles around the map: each side, and the grid density. */
+type Edge = 'left' | 'top' | 'cols' | 'rows' | 'density'
 
 type Mods = { shiftKey: boolean; altKey: boolean; ctrlKey: boolean; metaKey: boolean }
 type Move = Mods & { clientX: number; clientY: number; buttons: number }
@@ -132,16 +139,19 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
       fill: s.fill,
       stroke: s.stroke,
       ruler: s.ruler,
-      viewMode: s.viewMode,
       image: s.image,
       lightKind: s.lightKind,
       selected: s.selected,
       activeLayer: s.activeLayer,
     })),
   )
+  const mode = useUI((s) => s.mode)
+  const playing = mode === 'player'
   const select = useMapUI((s) => s.select)
   const shown = preview ?? doc
-  const [adjustingDensity, setAdjustingDensity] = useState(false)
+  const [adjusting, setAdjusting] = useState<Edge | null>(null)
+  /** Players: the pointer is over a door or lamp they can use. */
+  const [usable, setUsable] = useState(false)
   const [stamp, setStamp] = useState<Stamp | null>(null)
   const [anchor, setAnchor] = useState<Point | null>(null)
   const [shift, setShift] = useState(false)
@@ -163,16 +173,16 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
   const scene = useMemo(
     () =>
       renderMap(shown, {
-        mode: ui.viewMode === 'player' ? 'export' : 'edit',
+        mode: playing ? 'play' : 'edit',
         imageHref: mediaUrl,
-        fog: ui.viewMode,
-        lighting: ui.viewMode,
+        fog: mode,
+        lighting: mode,
         draft: !!preview,
         idPrefix: `ed-${mapId}-`,
         // The GM sees (and can grab) things left outside the map; the players never do.
-        clip: ui.viewMode === 'player',
+        clip: playing,
       }),
-    [shown, preview, ui.viewMode, mapId],
+    [shown, preview, mode, playing, mapId],
   )
   const content = useMemo(() => scene.svg.children.map((c, i) => toReact(c, i)), [scene])
 
@@ -181,7 +191,7 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
     const r = host.current?.getBoundingClientRect()
     if (!r?.width) return
     // Keep clear of the floating toolbars: the top bar, and the tool rail with its options on the left.
-    const top = 80
+    const top = 100
     const left = r.width > 900 ? 330 : 110
     const w = r.width - left - 80
     const h = r.height - top - 100
@@ -198,7 +208,12 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
   }, [fit])
 
   const initial = view ?? { x: 0, y: 0, s: 30 }
-  const v = adjustingDensity ? { ...initial, s: (initial.s * doc.grid.cols) / shown.grid.cols } : initial
+  // While a handle is dragged the drawing holds still: density scales the cells, the left and top edges move away from it.
+  const v = {
+    s: adjusting === 'density' ? (initial.s * doc.grid.cols) / shown.grid.cols : initial.s,
+    x: adjusting === 'left' ? initial.x - (shown.grid.cols - doc.grid.cols) * initial.s : initial.x,
+    y: adjusting === 'top' ? initial.y - (shown.grid.rows - doc.grid.rows) * initial.s : initial.y,
+  }
   const px = (n: number) => n / v.s
   const toMap = (e: { clientX: number; clientY: number }): Point => {
     const r = host.current!.getBoundingClientRect()
@@ -359,7 +374,7 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
   const cancel = () => {
     const had = !!(gesture.current || pen || ruler || stamp)
     setStamp(null)
-    setAdjustingDensity(false)
+    setAdjusting(null)
     gesture.current = null
     lastMove.current = null
     setPen(null)
@@ -378,7 +393,7 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
   /** Whether the last right press cancelled something, so its contextmenu event opens no menu. */
   const cancelled = useRef(false)
   const openMenu = (e: ReactMouseEvent<HTMLDivElement>) => {
-    if (cancelled.current || ui.viewMode !== 'gm') {
+    if (cancelled.current || playing) {
       cancelled.current = false
       return e.preventDefault()
     }
@@ -388,6 +403,19 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
     const ids = hit && !ui.selected.includes(hit) ? [hit] : hit || ui.selected.length ? ui.selected : []
     if (hit && !ui.selected.includes(hit)) select(ids)
     openContextMenu(e, () => <MapMenu doc={doc} commit={commit} ids={ids} />, { label: 'Map actions', target: null, restore: host.current, force: true })
+  }
+
+  /** The door or lamp under the pointer that players can use: not a secret, and somewhere they see or have been. */
+  const usableAt = (target: Element | null) => {
+    const id = target?.closest('[data-id]')?.getAttribute('data-id')
+    const o = id ? doc.objects.find((x) => x.id === id) : undefined
+    if (!isThing(o) || (o.kind === 'door' && o.variant === 'secret' && !o.open && !o.broken)) return null
+    if (!doc.fog.enabled) return o
+    const known = [...(scene.sight?.visible ?? []), ...doc.fog.explored]
+    // A door lies on the edge of what is seen, so look a little to both of its sides.
+    const rad = ((o.rotation + 90) * Math.PI) / 180
+    const near = [0, 0.4, -0.4].some((d) => known.some((poly) => insideRings(poly, o.x + Math.cos(rad) * d, o.y + Math.sin(rad) * d)))
+    return near ? o : null
   }
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -431,6 +459,11 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
     const s = step(tool, e)
     switch (tool) {
       case 'select': {
+        if (playing && !target?.closest('[data-token]')) {
+          const thing = usableAt(target)
+          select(thing ? [thing.id] : [])
+          return
+        }
         const id = target?.closest('[data-token]')?.getAttribute('data-token') ?? target?.closest('[data-id]')?.getAttribute('data-id')
         if (id) {
           const already = ui.selected.includes(id)
@@ -609,6 +642,7 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
     const g = gesture.current
     if (!g) {
       if (tool === 'eraser') setEraseHover(hitAt(e.clientX, e.clientY, true))
+      if (playing) setUsable(tool === 'select' && !!usableAt(document.elementFromPoint(e.clientX, e.clientY)))
       return
     }
     const s = gestureStep(g, e)
@@ -634,8 +668,8 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
           setPreview(patchObject(g.base, g.id, { size }))
           return
         }
-        const v = Math.max(g.field === 'radius' ? 0.5 : 0, s ? Math.round(dist / Math.max(0.5, s)) * Math.max(0.5, s) : Math.round(dist * 100) / 100)
-        setPreview(patchObject(g.base, g.id, { [g.field]: g.field === 'darkvision' && !v ? undefined : v }))
+        const v = Math.max(0.5, s ? Math.round(dist / Math.max(0.5, s)) * Math.max(0.5, s) : Math.round(dist * 100) / 100)
+        setPreview(patchObject(g.base, g.id, { [g.field]: v }))
         return
       }
       case 'doorEnd': {
@@ -696,11 +730,10 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
         return
       }
       case 'edge': {
-        const field = g.field
-        const delta = field === 'rows' ? e.clientY - g.start.y : e.clientX - g.start.x
-        const value = Math.round((field === 'rows' ? doc.grid.rows : doc.grid.cols) + delta / (field === 'density' ? 8 : initial.s))
-        const n = Math.max(1, Math.min(500, value))
-        setPreview(field === 'density' ? regrid(doc, n) : { ...doc, grid: { ...doc.grid, [field]: n } })
+        const { field, start } = g
+        const vertical = field === 'rows' || field === 'top'
+        const pixels = (vertical ? e.clientY - start.y : e.clientX - start.x) * (field === 'left' || field === 'top' ? -1 : 1)
+        setPreview(moveEdge(doc, field, Math.round(pixels / (field === 'density' ? 8 : initial.s))))
         return
       }
       case 'stencil': {
@@ -738,7 +771,7 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
 
   const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
     const g = gesture.current
-    setAdjustingDensity(false)
+    setAdjusting(null)
     gesture.current = null
     lastMove.current = null
     if (!g) return
@@ -837,6 +870,7 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
 
   // Dropping image files imports them into media/ and places them.
   const onDrop = async (e: DragEvent) => {
+    if (playing) return
     const files = [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/'))
     if (!files.length) return
     e.preventDefault()
@@ -859,7 +893,21 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
   const right = v.x + shown.grid.cols * v.s,
     bottom = v.y + shown.grid.rows * v.s
   const rotateY = stamp ? localBox(stampObject(stamp)).y - px(26) : 0
-  const cursorStyle = tool === 'pan' ? 'grab' : tool === 'select' ? 'default' : tool === 'eraser' ? (eraseHover ? 'pointer' : 'cell') : 'crosshair'
+  const cursorStyle =
+    tool === 'pan'
+      ? 'grab'
+      : tool === 'select'
+        ? playing && usable
+          ? 'pointer'
+          : 'default'
+        : tool === 'eraser'
+          ? eraseHover
+            ? 'pointer'
+            : 'cell'
+          : 'crosshair'
+  /** What the terrain brush paints with, so a stroke already looks like the ground it leaves. */
+  const paint = doc.ink && !ui.fill.texture ? { texture: 'sand' } : ui.fill
+  const paintPattern = tool === 'brush' && stroke ? texturePattern(paint, mediaUrl, 'brush-', doc.ink) : null
 
   return (
     <div
@@ -886,8 +934,9 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
       onDoubleClick={(e) => {
         if (pen) return finishPen(false)
         // Double-clicking a door opens or closes it.
-        const id = tool === 'select' && e.target instanceof Element ? e.target.closest('[data-kind="door"]')?.getAttribute('data-id') : null
-        const d = id ? doc.objects.find((o) => o.id === id) : undefined
+        const target = tool === 'select' && e.target instanceof Element ? e.target : null
+        const id = target?.closest('[data-kind="door"]')?.getAttribute('data-id')
+        const d = playing ? usableAt(target) : id ? doc.objects.find((o) => o.id === id) : undefined
         if (d?.kind === 'door') commit(withExplored(patchObject(doc, d.id, { open: !d.open })))
       }}
       onDragOver={(e) => e.dataTransfer.types.includes('Files') && e.preventDefault()}
@@ -900,18 +949,27 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
             {/* Map frame shadow so the map edge reads against the app background. */}
             <rect width={shown.grid.cols} height={shown.grid.rows} fill="none" stroke="black" strokeOpacity={0.5} strokeWidth={px(1)} />
             {content}
-            {ui.viewMode === 'gm' && <Outside cols={shown.grid.cols} rows={shown.grid.rows} />}
+            {!playing && <Outside cols={shown.grid.cols} rows={shown.grid.rows} />}
+            {paintPattern && <defs>{toReact(paintPattern)}</defs>}
             <Overlays
               doc={shown}
               px={px}
-              selected={ui.selected}
-              selectedObject={ui.viewMode === 'gm' ? selectedObject : undefined}
-              selectedToken={ui.viewMode === 'gm' && tool !== 'eraser' ? selectedToken : undefined}
+              // Things players use have their buttons around them; only tokens are marked.
+              selected={playing ? ui.selected.filter((id) => doc.tokens.some((t) => t.id === id)) : ui.selected}
+              selectedObject={playing ? undefined : selectedObject}
+              selectedToken={!playing && tool !== 'eraser' ? selectedToken : undefined}
               eraseHover={tool === 'eraser' ? eraseHover : null}
               pen={pen}
               cursor={cursor}
               drawing={drawing && { ...drawing, ellipse: ui.shape === 'ellipse', subtract: ui.tool === 'solid', zone: ui.tool === 'light' }}
-              stroke={stroke && { points: stroke, brush: terrain || ui.tool === 'note', width: terrain ? ui.brushWidth : ui.stroke.width }}
+              stroke={
+                stroke && {
+                  points: stroke,
+                  brush: terrain || ui.tool === 'note',
+                  width: terrain ? ui.brushWidth : ui.stroke.width,
+                  ...(tool === 'brush' ? { paint: paintPattern ? `url(#${textureId(paint, 'brush-')})` : (paint.color ?? '#6b8f4e') } : {}),
+                }
+              }
               marquee={marquee}
               ruler={ruler}
               doorGhost={
@@ -976,10 +1034,12 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
         </svg>
       )}
       {view &&
-        ui.viewMode === 'gm' &&
+        !playing &&
         !stamp &&
         (
           [
+            ['left', 'Extend to the left', v.x - 6, (v.y + bottom) / 2, `↔ ${shown.grid.cols}`],
+            ['top', 'Extend upwards', (v.x + right) / 2 - 25, v.y - 34, `↕ ${shown.grid.rows}`],
             ['cols', 'Map width', right + 6, (v.y + bottom) / 2, `↔ ${shown.grid.cols}`],
             ['rows', 'Map height', (v.x + right) / 2 - 25, bottom + 6, `↕ ${shown.grid.rows}`],
             ['density', 'Grid density', Math.max(v.x, right - 104), bottom + (right - v.x < 270 ? 38 : 6), `Grid · ${shown.grid.cols} × ${shown.grid.rows}`],
@@ -993,32 +1053,33 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
             className={cn(
               floating,
               'absolute h-7 px-2 tabular text-xs text-fg-muted hover:text-accent-text focus-visible:outline-accent',
-              field === 'rows' ? 'cursor-ns-resize' : 'cursor-ew-resize',
+              field === 'rows' || field === 'top' ? 'cursor-ns-resize' : 'cursor-ew-resize',
+              field === 'left' && '-translate-x-full',
             )}
             style={{ left, top }}
             onPointerDown={(e) => {
               e.stopPropagation()
               if (e.button !== 0) return
               host.current?.setPointerCapture(e.pointerId)
-              setAdjustingDensity(field === 'density')
+              setAdjusting(field)
               gesture.current = { type: 'edge', field, start: { x: e.clientX, y: e.clientY } }
             }}
             onKeyDown={(e) => {
               if (!e.key.startsWith('Arrow')) return
               e.preventDefault()
               e.stopPropagation()
-              const amount = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : -1
-              if (field === 'density') commit(regrid(doc, doc.grid.cols + amount))
-              else commit({ ...doc, grid: { ...doc.grid, [field]: Math.min(500, Math.max(1, doc.grid[field] + amount)) } })
+              const grow = field === 'left' ? 'ArrowLeft' : field === 'density' || field === 'cols' ? 'ArrowRight' : 'ArrowUp'
+              commit(moveEdge(doc, field, e.key === 'ArrowUp' || e.key === grow ? 1 : -1))
             }}
           >
             {text}
           </button>
         ))}
-      {view && ui.viewMode === 'gm' && selectedObject?.kind === 'door' && !preview && !stamp && (
-        <DoorMenu
+      {view && isThing(selectedObject) && !preview && !stamp && tool !== 'eraser' && (
+        <ThingMenu
           key={selectedObject.id}
-          door={selectedObject}
+          thing={selectedObject}
+          playing={playing}
           at={{ x: v.x + selectedObject.x * v.s, y: v.y + selectedObject.y * v.s }}
           scale={v.s}
           onEnter={() => setCursor(null)}
@@ -1103,6 +1164,12 @@ function resizeBox(o: { x: number; y: number; rotation?: number }, b: { x: numbe
   }
   const at = e.altKey ? mid : { x: sx ? from.x + (sx * w) / 2 : mid.x, y: sy ? from.y + (sy * h) / 2 : mid.y }
   return { w, h, center: toWorld(o, at) }
+}
+
+/** The map with one of its edges moved out by `n` cells (or denser by `n` columns). */
+function moveEdge(doc: MapDoc, edge: Edge, n: number): MapDoc {
+  if (edge === 'density') return regrid(doc, Math.max(1, Math.min(500, doc.grid.cols + n)))
+  return extendMap(doc, { [({ cols: 'right', rows: 'bottom', left: 'left', top: 'top' } as const)[edge]]: n })
 }
 
 type DoorObject = Extract<MapObject, { kind: 'door' }>
@@ -1219,7 +1286,7 @@ type OverlayProps = {
   pen: Pen | null
   cursor: Point | null
   drawing: { a: Point; b: Point; ellipse: boolean; subtract: boolean; zone: boolean } | null
-  stroke: { points: Point[]; brush: boolean; width: number } | null
+  stroke: { points: Point[]; brush: boolean; width: number; paint?: string } | null
   marquee: { a: Point; b: Point } | null
   ruler: Ruler | null
   doorGhost: DoorSpot | null
@@ -1317,32 +1384,8 @@ function Overlays({ doc, px, selected, selectedObject, selectedToken, eraseHover
   const t = selectedToken
   if (t) {
     const half = t.size / 2
-    const visionR = t.vision ?? half + px(70)
-    const darkR = t.darkvision ?? 0
     handles = (
       <g>
-        {t.vision !== undefined && <circle cx={t.x} cy={t.y} r={t.vision} fill={ACCENT} fillOpacity={0.04} pointerEvents="none" />}
-        <RadiusHandle
-          at={t}
-          r={visionR}
-          angle={160}
-          field="vision"
-          ring={t.vision !== undefined}
-          label={t.vision === undefined ? 'Vision: unlimited (drag to limit)' : `Vision ${formatDistance(t.vision, doc.grid)}`}
-          color={ACCENT}
-          px={px}
-        />
-        <RadiusHandle
-          at={t}
-          r={Math.max(darkR, half + (darkR ? 0 : px(34)))}
-          angle={-90}
-          field="darkvision"
-          ring={darkR > 0}
-          label={darkR ? `Darkvision ${formatDistance(darkR, doc.grid)}` : 'Darkvision: none (drag)'}
-          color="#a78bfa"
-          dashed
-          px={px}
-        />
         <rect x={t.x - half} y={t.y - half} width={t.size} height={t.size} fill="none" stroke={ACCENT} strokeDasharray="4 3" {...thin} pointerEvents="none" />
         <rect
           data-handle="radius-size"
@@ -1418,8 +1461,8 @@ function Overlays({ doc, px, selected, selectedObject, selectedToken, eraseHover
         <polyline
           points={stroke.points.map((p) => `${p.x},${p.y}`).join(' ')}
           fill="none"
-          stroke={ACCENT}
-          strokeOpacity={stroke.brush ? 0.6 : 1}
+          stroke={stroke.paint ?? ACCENT}
+          strokeOpacity={stroke.brush && !stroke.paint ? 0.6 : 1}
           strokeWidth={stroke.brush ? stroke.width : px(1.5)}
           strokeLinecap="round"
           strokeLinejoin="round"
@@ -1581,6 +1624,7 @@ function Tag({ at, text, px }: { at: Point; text: string; px: (n: number) => num
 function MapMenu({ doc, commit, ids }: { doc: MapDoc; commit: (next: MapDoc) => void; ids: string[] }) {
   const select = useMapUI.getState().select
   const door = ids.length === 1 ? doc.objects.find((o) => o.id === ids[0] && o.kind === 'door') : undefined
+  const lamp = ids.length === 1 ? doc.objects.find((o) => o.id === ids[0] && o.kind === 'light') : undefined
   const all = [...doc.objects.map((o) => o.id), ...doc.tokens.map((t) => t.id)]
   return (
     <>
@@ -1590,6 +1634,15 @@ function MapMenu({ doc, commit, ids }: { doc: MapDoc; commit: (next: MapDoc) => 
           {door?.kind === 'door' && (
             <MenuItem icon={DoorOpen} shortcut="O" onClick={() => commit(withExplored(patchObject(doc, door.id, { open: !door.open })))}>
               {door.open ? 'Close door' : 'Open door'}
+            </MenuItem>
+          )}
+          {lamp?.kind === 'light' && (
+            <MenuItem
+              icon={lamp.off ? Lightbulb : LightbulbOff}
+              shortcut="O"
+              onClick={() => commit(withExplored(patchObject(doc, lamp.id, { off: lamp.off ? undefined : true })))}
+            >
+              {lamp.off ? 'Light up' : 'Put out'}
             </MenuItem>
           )}
           <MenuItem

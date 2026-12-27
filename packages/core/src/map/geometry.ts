@@ -192,6 +192,9 @@ export const difference = (a: Multi, ...b: Multi[]): Multi => {
 export const intersection = (a: Multi, b: Multi): Multi => (!a.length || !b.length ? [] : safe((x, y) => pc.intersection(x, y), [a, b], []))
 export const xor = (a: Multi, b: Multi): Multi => (!a.length ? b : !b.length ? a : safe((x, y) => pc.xor(x, y), [a, b], a))
 
+/** A closed wall that is filled inside: a pillar, a boulder, a roof seen from above. */
+export const isSolid = (o: MapObject): o is Extract<MapObject, { kind: 'wall' }> => o.kind === 'wall' && !!(o.solid || o.fill) && isClosed(o.shape)
+
 export const visibleObjects = (doc: MapDoc) => doc.objects.filter((o) => layerVisible(doc, o.layers))
 
 /** The floor: visible rooms merged and cut in order. */
@@ -215,6 +218,18 @@ export function roomRegions(objects: readonly MapObject[]): { floor: Multi; sepa
     }
   }
   return { floor, separate }
+}
+
+/**
+ * Whether a point lies inside rock or a solid structure, where there is nothing to see. Maps that never said whether
+ * they are indoors may use rooms as houses in the open, so there only solid walls count.
+ */
+export function insideRock(doc: MapDoc, p: Point, objects = visibleObjects(doc)): boolean {
+  if (objects.some((o) => isSolid(o) && insideRings(objectRings(o), p.x, p.y))) return true
+  if (!doc.environment) return false
+  const floor = roomRegion(doc, objects)
+  const within = floor.some((poly) => insideRings(poly, p.x, p.y))
+  return doc.environment === 'outdoors' ? within : floor.length > 0 && !within
 }
 
 /** Painted areas: each visible `add` area with what is left after the `subtract` areas above it. */

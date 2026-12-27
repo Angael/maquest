@@ -137,6 +137,8 @@ export const LightObject = z.object({
   radius: z.number().nonnegative().default(8),
   level: Level.default(100),
   color: Color.default('#ffd27a'),
+  /** Put out: still there, but shines no light. */
+  off: z.boolean().optional(),
 })
 /** Base light level inside a shape instead of the map's ambient: a lit tavern at night, a dark cellar at noon. */
 export const ZoneObject = z.object({ ...Base, kind: z.literal('zone'), shape: Shape, level: Level.default(50) })
@@ -172,10 +174,6 @@ export const Token = z.object({
   image: z.string().optional(),
   /** Player tokens reveal the fog of war. */
   player: z.boolean().default(false),
-  /** Sight radius in cells (absent = unlimited in light). */
-  vision: z.number().nonnegative().optional(),
-  /** Sees without light up to this radius (cells). */
-  darkvision: z.number().nonnegative().optional(),
   layers: z.array(z.string()).default([]),
   hidden: z.boolean().optional(),
 })
@@ -216,8 +214,12 @@ export type Grid = z.infer<typeof Grid>
 export const Lighting = z.object({ enabled: z.boolean().default(false), ambient: Level.default(100) })
 export type Lighting = z.infer<typeof Lighting>
 
+/** How far player characters see, in cells: `range` where there is light (absent = no limit), `dark` where there is none. */
+export const SightRange = z.object({ range: z.number().positive().optional(), dark: z.number().nonnegative().default(2) })
+export type SightRange = z.infer<typeof SightRange>
+
 export const Fog = z.object({
-  enabled: z.boolean().default(false),
+  enabled: z.boolean().default(true),
   /** Areas players have seen, as polygons ([polygon][ring][point] = [x, y]). */
   explored: z.array(z.array(z.array(z.tuple([z.number(), z.number()])))).default([]),
 })
@@ -249,6 +251,17 @@ export function upgradeObject(o: Raw): Raw {
 function upgradeMap(raw: unknown): unknown {
   if (!isRaw(raw)) return raw
   const next: Raw = { ...raw }
+  // Tokens used to have their own vision and darkvision; now one rule holds for the whole map.
+  if (!raw.sight && Array.isArray(raw.tokens)) {
+    const players = raw.tokens.filter((t): t is Raw => isRaw(t) && !!t.player)
+    const radii = (key: string) => players.map((t) => t[key]).filter((v): v is number => typeof v === 'number' && v > 0)
+    const [vision, dark] = [radii('vision'), radii('darkvision')]
+    if (vision.length || dark.length)
+      next.sight = {
+        ...(vision.length === players.length ? { range: Math.max(...vision) } : {}),
+        ...(dark.length ? { dark: Math.max(...dark) } : {}),
+      }
+  }
   const ambient = isRaw(raw.fog) && typeof raw.fog.ambient === 'string' ? raw.fog.ambient : undefined
   if (Array.isArray(raw.objects)) {
     const zones = raw.objects.flatMap((o) => {
@@ -266,6 +279,8 @@ function upgradeMap(raw: unknown): unknown {
 const MapDocShape = z.object({
   environment: z.enum(['indoors', 'outdoors']).optional(),
   ink: z.boolean().optional(),
+  /** Ready to play: listed when the app is in the players' mode. */
+  ready: z.boolean().optional(),
   version: z.literal(MAP_VERSION).default(MAP_VERSION),
   grid: Grid.default(Grid.parse({})),
   style: MapStyle.default(MapStyle.parse({})),
@@ -273,6 +288,7 @@ const MapDocShape = z.object({
   objects: z.array(MapObject).default([]),
   tokens: z.array(Token).default([]),
   light: Lighting.default(Lighting.parse({})),
+  sight: SightRange.default(SightRange.parse({})),
   fog: Fog.default(Fog.parse({})),
 })
 export const MapDoc = z.preprocess(upgradeMap, MapDocShape)
@@ -303,7 +319,14 @@ export const MapDefaults = z.object({
     })
     .optional(),
   light: z.object({ enabled: z.boolean().optional(), ambient: Level.optional() }).optional(),
-  fog: z.object({ enabled: z.boolean().optional() }).optional(),
+  sight: z.object({ range: z.number().positive().optional(), dark: z.number().nonnegative().optional() }).optional(),
+  fog: z
+    .object({
+      enabled: z.boolean().optional(),
+      /** Written before 0.19, when the light lived here and fog was off unless asked for. */
+      ambient: z.string().optional(),
+    })
+    .optional(),
 })
 export type MapDefaults = z.infer<typeof MapDefaults>
 
@@ -312,11 +335,14 @@ const clean = <T extends object>(o: T | undefined) => Object.fromEntries(Object.
 /** A new, empty map; project defaults first, then the explicit patch. */
 export function emptyMap(patch: { cols?: number; rows?: number } = {}, defaults: MapDefaults = {}): MapDoc {
   const style = MapStyle.parse({})
+  const { ambient: old, ...fog } = defaults.fog ?? {}
+  const level = old ? OLD_LEVELS[old] : undefined
   return MapDoc.parse({
     grid: { ...clean(defaults.grid), ...clean(patch) },
     style: { ...style, ...clean(defaults.style), wall: { ...style.wall, ...clean(defaults.style?.wall) } },
-    light: clean(defaults.light),
-    fog: clean(defaults.fog),
+    light: defaults.light ? clean(defaults.light) : level !== undefined && level < 100 ? { enabled: true, ambient: level } : {},
+    sight: clean(defaults.sight),
+    fog: old ? {} : clean(fog),
   })
 }
 
@@ -327,6 +353,7 @@ export function mapDefaultsOf(doc: MapDoc): MapDefaults {
     grid: { cols, rows, size, unit, diagonal, show, color, opacity },
     style: structuredClone(doc.style),
     light: { ...doc.light },
+    sight: { ...doc.sight },
     fog: { enabled: doc.fog.enabled },
   }
 }
@@ -359,13 +386,14 @@ const list = (items: readonly unknown[]) => (items.length ? `[\n${items.map((i) 
 /** Map JSON with one object, token and layer per line, so git diffs stay readable. */
 export function stringifyMap(doc: MapDoc): string {
   return `{
-  "version": ${doc.version},${doc.environment ? `\n  "environment": ${JSON.stringify(doc.environment)},` : ''}${doc.ink ? '\n  "ink": true,' : ''}
+  "version": ${doc.version},${doc.environment ? `\n  "environment": ${JSON.stringify(doc.environment)},` : ''}${doc.ink ? '\n  "ink": true,' : ''}${doc.ready ? '\n  "ready": true,' : ''}
   "grid": ${JSON.stringify(doc.grid)},
   "style": ${JSON.stringify(doc.style)},
   "layers": ${list(doc.layers)},
   "objects": ${list(doc.objects)},
   "tokens": ${list(doc.tokens)},
   "light": ${JSON.stringify(doc.light)},
+  "sight": ${JSON.stringify(doc.sight)},
   "fog": ${JSON.stringify(doc.fog)}
 }
 `

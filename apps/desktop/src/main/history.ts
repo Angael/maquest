@@ -82,19 +82,21 @@ export class ProjectHistory {
     }
   }
 
-  undo(project: Project) {
-    return this.restore(project, false)
+  /** Takes back the last edit, or with `file` the last one that changed that file (never the one that created it). */
+  undo(project: Project, file?: string) {
+    return this.restore(project, false, file)
   }
 
-  redo(project: Project) {
-    return this.restore(project, true)
+  redo(project: Project, file?: string) {
+    return this.restore(project, true, file)
   }
 
-  private restore(project: Project, forward: boolean) {
+  private restore(project: Project, forward: boolean, file?: string) {
     // Synchronous preflight and restoration keep desktop history mutations serialized.
     const from = forward ? this.future : this.past
     const to = forward ? this.past : this.future
-    const entry = from.at(-1)
+    const at = file ? from.findLastIndex((e) => e.files.some((d) => d.key === file && d.before !== undefined && d.after !== undefined)) : from.length - 1
+    const entry = from[at]
     if (!entry) return this.status()
     const current = snapshot(project)
     const files = new Map(current.files)
@@ -123,7 +125,10 @@ export class ProjectHistory {
     // Map documents (maps/x.map.json) travel with their node file; only .md files are nodes.
     const nodeFiles = [...files].filter(([file]) => file.endsWith('.md'))
     const ids = new Set(nodeFiles.map(([file]) => path.basename(file, '.md')))
-    if (ids.size !== nodeFiles.length) throw new MaquestError('Cannot restore history: a node id is already used in another folder. No files were changed.')
+    // Only a file this step brings back can clash; duplicates that were already in the project are not its business.
+    const returning = entry.files.filter((d) => d.key.endsWith('.md') && files.has(d.key) && !current.files.has(d.key)).map((d) => path.basename(d.key, '.md'))
+    if (returning.some((id) => nodeFiles.filter(([name]) => path.basename(name, '.md') === id).length > 1))
+      throw new MaquestError('Cannot restore history: a node id is already used in another folder. No files were changed.')
     const removedIds = new Set(
       [...current.files.keys()]
         .filter((file) => file.endsWith('.md'))
@@ -194,7 +199,7 @@ export class ProjectHistory {
       if (graphChanged) writeAtomic(graphFile, JSON.stringify(current.graph, null, 2) + '\n')
       throw error
     }
-    from.pop()
+    from.splice(at, 1)
     to.push(entry)
     return this.status()
   }

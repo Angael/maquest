@@ -55,24 +55,32 @@ const light: Paint = ['#ffffff', 0.16]
 const fillOf = ([c, o]: Paint) => ({ fill: c, 'fill-opacity': o })
 const strokeOf = ([c, o]: Paint) => ({ stroke: c, 'stroke-opacity': o })
 
-/** Marks of a texture inside a unit tile [0, 1]². */
+type Mark = (x: number, y: number) => SvgEl
+const AROUND = [0, -1, 1]
+
+/** A mark and its copies in the neighboring tiles, wherever it reaches over an edge, so the tile repeats without a seam. */
+function wrap(x: number, y: number, reach: number, mark: Mark): SvgEl[] {
+  const near = (v: number) => v > -reach && v < 1 + reach
+  return AROUND.flatMap((dx) => AROUND.flatMap((dy) => (near(x + dx) && near(y + dy) ? [mark(x + dx, y + dy)] : [])))
+}
+
+/** Marks of a texture inside a unit tile [0, 1]². Every edge must continue on the opposite one. */
 function marks(t: BuiltinTexture): SvgEl[] {
   const r = rand(t.length * 7919)
   const dots = (n: number, size: number, paint: Paint) =>
-    Array.from({ length: n }, () => h('circle', { cx: num(r()), cy: num(r()), r: num(size * (0.5 + r())), ...fillOf(paint) }))
+    Array.from({ length: n }, () => {
+      const [x, y, radius] = [r(), r(), size * (0.5 + r())]
+      return wrap(x, y, radius, (cx, cy) => h('circle', { cx: num(cx), cy: num(cy), r: num(radius), ...fillOf(paint) }))
+    }).flat()
   switch (t) {
     case 'grass':
       return Array.from({ length: 34 }, (_, i) => {
-        const x = r()
-        const y = r()
-        const lean = (r() - 0.5) * 0.05
-        return h('path', {
-          d: `M${num(x)} ${num(y)}l${num(lean)} -${num(0.035 + r() * 0.03)}`,
-          ...strokeOf(i % 3 ? dark : light),
-          'stroke-width': 0.012,
-          'stroke-linecap': 'round',
-        })
-      })
+        const [x, y] = [r(), r()]
+        const blade = `l${num((r() - 0.5) * 0.05)} -${num(0.035 + r() * 0.03)}`
+        return wrap(x, y, 0.08, (px, py) =>
+          h('path', { d: `M${num(px)} ${num(py)}${blade}`, ...strokeOf(i % 3 ? dark : light), 'stroke-width': 0.012, 'stroke-linecap': 'round' }),
+        )
+      }).flat()
     case 'dirt':
       return [...dots(26, 0.012, dark), ...dots(12, 0.01, light)]
     case 'sand':
@@ -93,29 +101,34 @@ function marks(t: BuiltinTexture): SvgEl[] {
       ].map(([cx, cy]) => h('ellipse', { cx, cy, rx: 0.21, ry: 0.19, ...fillOf(light), ...strokeOf(dark), 'stroke-width': 0.025 }))
     case 'wood':
       return [
-        h('path', { d: 'M0 .25H1M0 .5H1M0 .75H1M0 1H1M.3 0V.25M.8 .25V.5M.15 .5V.75M.6 .75V1', ...strokeOf(dark), 'stroke-width': 0.015, fill: 'none' }),
-        ...Array.from({ length: 8 }, (_, i) =>
-          h('path', { d: `M${num(r())} ${num(i * 0.125 + 0.06)}h${num(0.1 + r() * 0.2)}`, ...strokeOf(light), 'stroke-width': 0.008 }),
-        ),
+        h('path', { d: 'M0 0H1M0 .25H1M0 .5H1M0 .75H1M0 1H1M.3 0V.25M.8 .25V.5M.15 .5V.75M.6 .75V1', ...strokeOf(dark), 'stroke-width': 0.015, fill: 'none' }),
+        ...Array.from({ length: 8 }, (_, i) => {
+          const [x, length] = [r(), 0.1 + r() * 0.2]
+          return wrap(x, i * 0.125 + 0.06, length, (px, py) =>
+            h('path', { d: `M${num(px)} ${num(py)}h${num(length)}`, ...strokeOf(light), 'stroke-width': 0.008 }),
+          )
+        }).flat(),
       ]
     case 'tiles':
       return [h('path', { d: 'M0 0H1V1H0Z M.5 0V1 M0 .5H1', fill: 'none', ...strokeOf(dark), 'stroke-width': 0.025 })]
     case 'water':
-      return [0.2, 0.45, 0.7, 0.95].map((y, i) =>
-        h('path', {
-          d: `M${i % 2 ? -0.1 : 0.05} ${y}q.1 -.06 .2 0t.2 0`,
-          fill: 'none',
-          ...strokeOf(['#ffffff', 0.25]),
-          'stroke-width': 0.015,
-          'stroke-linecap': 'round',
-        }),
+      return [0.2, 0.45, 0.7, 0.95].flatMap((y, i) =>
+        wrap(i % 2 ? -0.1 : 0.05, y, 0.42, (px, py) =>
+          h('path', {
+            d: `M${num(px)} ${num(py)}q.1 -.06 .2 0t.2 0`,
+            fill: 'none',
+            ...strokeOf(['#ffffff', 0.25]),
+            'stroke-width': 0.015,
+            'stroke-linecap': 'round',
+          }),
+        ),
       )
     case 'lava':
       return [...dots(10, 0.05, ['#ffbe3c', 0.35]), ...dots(14, 0.02, ['#280a00', 0.3])]
     case 'brick':
       return [
         h('path', {
-          d: 'M0 0H1M0 .25H1M0 .5H1M0 .75H1M.5 0V.25M0 .25V.5M1 .25V.5M.5 .5V.75M0 .75V1M1 .75V1',
+          d: 'M0 0H1M0 .25H1M0 .5H1M0 .75H1M0 1H1M.5 0V.25M0 .25V.5M1 .25V.5M.5 .5V.75M0 .75V1M1 .75V1',
           fill: 'none',
           ...strokeOf(['#e8dccb', 0.45]),
           'stroke-width': 0.03,
@@ -124,8 +137,9 @@ function marks(t: BuiltinTexture): SvgEl[] {
       ]
     case 'rock':
       return [
+        // One path, so the cracks of neighboring copies never darken each other; it runs on past both sides.
         h('path', {
-          d: 'M0 .2L.3 .1L.55 .3L.9 .15L1 .2M.1 .55L.4 .45L.6 .62L.95 .5M0 .85L.25 .78L.5 .9L.8 .8L1 .85M.3 .1L.4 .45M.6 .62L.5 .9M.9 .15L.95 .5',
+          d: 'M-.1 .15L0 .2L.3 .1L.55 .3L.9 .15L1 .2L1.3 .1M-.05 .5L.1 .55L.4 .45L.6 .62L.95 .5L1.1 .55M-.2 .8L0 .85L.25 .78L.5 .9L.8 .8L1 .85L1.25 .78M.3 .1L.4 .45M.6 .62L.5 .9M.9 .15L.95 .5M.25 .78L.3 1.1M.25 -.22L.3 .1M.8 .8L.9 1.15M.8 -.2L.9 .15',
           fill: 'none',
           ...strokeOf(['#000000', 0.28]),
           'stroke-width': 0.02,
@@ -144,14 +158,10 @@ function marks(t: BuiltinTexture): SvgEl[] {
       )
     case 'thatch':
       return Array.from({ length: 40 }, (_, i) => {
-        const x = r()
-        const y = r()
-        return h('path', {
-          d: `M${num(x)} ${num(y)}l${num((r() - 0.5) * 0.04)} ${num(0.12 + r() * 0.08)}`,
-          ...strokeOf(i % 2 ? dark : light),
-          'stroke-width': 0.012,
-        })
-      })
+        const [x, y] = [r(), r()]
+        const straw = `l${num((r() - 0.5) * 0.04)} ${num(0.12 + r() * 0.08)}`
+        return wrap(x, y, 0.22, (px, py) => h('path', { d: `M${num(px)} ${num(py)}${straw}`, ...strokeOf(i % 2 ? dark : light), 'stroke-width': 0.012 }))
+      }).flat()
   }
 }
 

@@ -13,6 +13,7 @@ import {
 import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip'
 import { Menu as BaseMenu } from '@base-ui/react/menu'
 import { Popover as BasePopover } from '@base-ui/react/popover'
+import { Switch as BaseSwitch } from '@base-ui/react/switch'
 import { Check, ChevronDown, ChevronRight, type LucideIcon } from 'lucide-react'
 
 export const cn = (...c: ClassValue[]) => twMerge(clsx(c))
@@ -366,6 +367,23 @@ export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSel
   )
 })
 
+/** An on/off setting that applies right away. */
+export function Switch({ label, checked, onChange, className }: { label: string; checked: boolean; onChange: (on: boolean) => void; className?: string }) {
+  return (
+    <BaseSwitch.Root
+      aria-label={label}
+      checked={checked}
+      onCheckedChange={(on) => onChange(on)}
+      className={cn(
+        'inline-flex h-5 w-9 shrink-0 cursor-default items-center rounded-full bg-active p-0.5 shadow-[inset_0_0_0_1px_var(--color-line-strong)] outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-accent/70 data-[checked]:bg-accent',
+        className,
+      )}
+    >
+      <BaseSwitch.Thumb className="size-4 rounded-full bg-fg shadow-[0_1px_2px_oklch(0_0_0/0.5)] transition-transform duration-150 ease-[var(--ease-out)] data-[checked]:translate-x-4 data-[checked]:bg-accent-fg" />
+    </BaseSwitch.Root>
+  )
+}
+
 export const Label = ({ children, className }: { children: ReactNode; className?: string }) => (
   <div className={cn('mb-1.5 text-xs font-medium text-fg-subtle', className)}>{children}</div>
 )
@@ -395,11 +413,12 @@ export function Segmented<T extends string | number>({
             aria-pressed={on}
             onClick={() => onChange(option)}
             className={cn(
-              'flex h-6 min-w-8 flex-1 items-center justify-center gap-1.5 rounded-[5px] px-2 text-xs font-medium whitespace-nowrap outline-none transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-accent/70',
+              Icon && showLabel ? 'flex-auto' : 'flex-1',
+              'flex h-6 min-w-8 items-center justify-center gap-1.5 rounded-[5px] px-2 text-xs font-medium whitespace-nowrap outline-none transition-colors duration-100 focus-visible:ring-2 focus-visible:ring-accent/70',
               on ? 'bg-raised text-fg shadow-[0_1px_2px_oklch(0_0_0/0.4),inset_0_0_0_1px_var(--color-line)]' : 'text-fg-subtle hover:text-fg',
             )}
           >
-            {Icon && <Icon size={14} aria-hidden className={on ? 'text-accent-text' : undefined} />}
+            {Icon && <Icon size={14} aria-hidden className={cn('shrink-0', on && 'text-accent-text')} />}
             {(showLabel || !Icon) && name}
           </button>
         )

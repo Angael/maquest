@@ -2,7 +2,6 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import { useShallow } from 'zustand/react/shallow'
 import {
   Circle,
-  CloudFog,
   DoorOpen,
   Hand,
   Image as ImageIcon,
@@ -17,13 +16,10 @@ import {
   Paintbrush,
   Pentagon,
   PersonStanding,
-  RotateCcw,
   Ruler,
   Skull,
   Spline,
   Square,
-  Sun,
-  SunDim,
   Type,
   UserRound,
   BrickWall,
@@ -37,10 +33,10 @@ import { TEXTURES, texturePattern, textureId, isBuiltinTexture, type MapDoc } fr
 import { useQuery } from '@tanstack/react-query'
 import { api, mediaUrl, isVideo } from '../../lib/api'
 import { Button, IconButton, Segmented, Select, Popover, Tooltip, cn, floating } from '../ui'
+import { useUI } from '../../lib/store'
 import { useMapUI, type MapTool, type Snap, type SnapTool, type TokenKind } from './mapStore'
 import { toReact } from './svgReact'
 import { TOKEN_PRESETS, ownsKey, patchObject } from './edit'
-import { LevelSlider } from './fields'
 
 /** A thick wall run with its corner points: lines of wall, as opposed to the bricks of a solid block. */
 const WallLine = createLucideIcon('WallLine', [
@@ -92,7 +88,7 @@ export const TOOL_GROUPS: { id: string; label: string; gm?: boolean; tools: Tool
 export const TOOLS = TOOL_GROUPS.flatMap((g) => g.tools)
 
 /** Tools players may use while the map is shown to them. */
-const PLAY_TOOLS = new Set<MapTool>(['select', 'pan', 'ruler', 'token'])
+export const PLAY_TOOLS = new Set<MapTool>(['select', 'pan', 'ruler', 'token'])
 
 export const TOKEN_BUTTONS: { kind: TokenKind; label: string; icon: LucideIcon; key: string }[] = [
   { kind: 'player', label: 'Player character: reveals the fog', icon: UserRound, key: 'K' },
@@ -108,10 +104,11 @@ export function useToolKeys(active: boolean) {
       if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return
       if (ownsKey(e)) return
       const key = e.key.toLowerCase()
-      const { viewMode, setTool, set } = useMapUI.getState()
+      const { setTool, set } = useMapUI.getState()
+      const { mode } = useUI.getState()
       const tool = TOOLS.find((t) => t.key.toLowerCase() === key)
       const token = TOKEN_BUTTONS.find((t) => t.key.toLowerCase() === key)
-      if (tool && (viewMode === 'gm' || PLAY_TOOLS.has(tool.id))) {
+      if (tool && (mode === 'gm' || PLAY_TOOLS.has(tool.id))) {
         e.preventDefault()
         setTool(tool.id)
       } else if (token) {
@@ -127,7 +124,7 @@ export function useToolKeys(active: boolean) {
 /** The left rail: tool groups as separate floating strips; the active tool's options open beside its button. */
 export function ToolRail({ ink }: { ink: boolean }) {
   const tool = useMapUI((s) => s.tool)
-  const viewMode = useMapUI((s) => s.viewMode)
+  const viewMode = useUI((s) => s.mode)
   const setTool = useMapUI((s) => s.setTool)
   const rail = useRef<HTMLDivElement>(null)
   const groups = TOOL_GROUPS.filter((g) => viewMode === 'gm' || !g.gm)
@@ -583,17 +580,18 @@ function ImagePicker() {
   )
 }
 
-// ---------- floating docks: tokens, light ----------
+// ---------- floating dock: tokens ----------
 
 type DockProps = { doc: MapDoc; commit: (d: MapDoc) => void }
 
 /** Bottom dock: place player characters, enemies and NPCs, and pick tokens on the map. */
 export function TokenDock({ doc, commit }: DockProps) {
-  const s = useMapUI(useShallow((x) => ({ tool: x.tool, kind: x.tokenKind, selected: x.selected, viewMode: x.viewMode })))
+  const s = useMapUI(useShallow((x) => ({ tool: x.tool, kind: x.tokenKind, selected: x.selected })))
+  const mode = useUI((x) => x.mode)
   const set = useMapUI((x) => x.set)
   const select = useMapUI((x) => x.select)
   // While the players watch, only their own tokens are listed.
-  const tokens = doc.tokens.filter((t) => s.viewMode === 'gm' || t.player).toSorted((a, b) => Number(b.player) - Number(a.player))
+  const tokens = doc.tokens.filter((t) => mode === 'gm' || t.player).toSorted((a, b) => Number(b.player) - Number(a.player))
   return (
     <div
       className={cn(floating, 'flex h-10 max-w-[min(56rem,calc(100vw-2rem))] min-w-0 items-center gap-1 px-1')}
@@ -636,7 +634,7 @@ export function TokenDock({ doc, commit }: DockProps) {
                 <span aria-hidden className="size-4 shrink-0 rounded-full shadow-[inset_0_0_0_1px_oklch(0_0_0/0.3)]" style={{ background: t.color }} />
                 <span className={cn('truncate', t.hidden && 'text-fg-faint line-through')}>{t.name}</span>
               </button>
-              {s.viewMode === 'gm' && (
+              {mode === 'gm' && (
                 <Tooltip content={t.hidden ? `Show ${t.name} to players` : `Hide ${t.name} from players`} side="top">
                   <button
                     type="button"
@@ -655,57 +653,6 @@ export function TokenDock({ doc, commit }: DockProps) {
           )
         })}
       </div>
-    </div>
-  )
-}
-
-/** The simulated light (on or off, how bright the scene is by itself) and the fog of war, floating over the map. */
-export function SceneDock({ doc, commit, preview }: DockProps & { preview: (d: MapDoc) => void }) {
-  const { fog, light } = doc
-  const viewMode = useMapUI((s) => s.viewMode)
-  const setFog = (p: Partial<MapDoc['fog']>) => commit({ ...doc, fog: { ...fog, ...p } })
-  const withAmbient = (ambient: number): MapDoc => ({ ...doc, light: { ...light, ambient } })
-  return (
-    <div className={cn(floating, 'flex h-10 items-center gap-1 px-1')} role="toolbar" aria-label="Light and fog" data-map-scene>
-      <IconButton
-        icon={light.enabled ? Sun : SunDim}
-        label={light.enabled ? 'Simulated light on' : 'Simulated light off: the whole map is evenly lit'}
-        tooltipSide="top"
-        active={light.enabled}
-        onClick={() => commit({ ...doc, light: { ...light, enabled: !light.enabled } })}
-      />
-      {light.enabled && (
-        <Tooltip content="Light where no lamp or zone reaches: 0% is pitch dark, 100% is daylight" side="top">
-          <span className="flex">
-            <LevelSlider
-              label="Ambient light"
-              className="w-40 pr-2"
-              value={light.ambient}
-              onPreview={(v) => preview(withAmbient(v))}
-              onChange={(v) => commit(withAmbient(v))}
-            />
-          </span>
-        </Tooltip>
-      )}
-      {viewMode === 'gm' && (
-        <>
-          <IconButton
-            icon={CloudFog}
-            label={fog.enabled ? 'Fog of war on: players reveal what their tokens see' : 'Fog of war off'}
-            tooltipSide="top"
-            active={fog.enabled}
-            onClick={() => setFog({ enabled: !fog.enabled })}
-          />
-          {fog.enabled && fog.explored.length > 0 && (
-            <IconButton
-              icon={RotateCcw}
-              label="Reset explored: players forget what they have seen"
-              tooltipSide="top"
-              onClick={() => setFog({ explored: [] })}
-            />
-          )}
-        </>
-      )}
     </div>
   )
 }

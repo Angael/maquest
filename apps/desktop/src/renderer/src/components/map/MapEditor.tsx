@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { Printer, Download, Eye, Layers, LayoutGrid, Maximize, Settings2, ShieldUser } from 'lucide-react'
+import { CircleCheck, Printer, Download, Layers, LayoutGrid, Maximize, Settings2 } from 'lucide-react'
 import { emptyMap, mapDefaultsOf, type MapDoc } from '@maquest/core/map'
 import { api } from '../../lib/api'
 import { queryClient, useConfig, useMap, useNodes } from '../../lib/queries'
 import { useUI } from '../../lib/store'
-import { Button, IconButton, Input, Menu, MenuItem, Popover, Segmented, Separator, Tooltip, cn, floating } from '../ui'
+import { Button, IconButton, Input, Menu, MenuItem, Popover, Separator, Tooltip, cn, floating } from '../ui'
 import { MapViewport } from './MapViewport'
 import { LayersSection, MapSettingsForm, SelectionPanel } from './MapPanel'
-import { SceneDock, TokenDock, ToolRail, useToolKeys } from './MapToolbar'
+import { PLAY_TOOLS, TokenDock, ToolRail, useToolKeys } from './MapToolbar'
+import { LightPanel } from './LightPanel'
 import { moveSnap, useMapUI } from './mapStore'
+import { isThing } from './ThingMenu'
 import { duplicateIds, moveIds, ownsKey, patchObject, removeIds, reorder, withExplored } from './edit'
 
 /** The map editor view: the map, its tools and a side panel (selection, layers, fog, grid, style). */
@@ -71,7 +73,7 @@ export function MapEditor() {
       saving.current++
       queue.current = queue.current
         .then(async () => {
-          await api[direction]()
+          await api[direction](id)
           const restored = await api.readMap(id)
           queryClient.setQueryData(['map', id], restored)
           setDoc(restored)
@@ -85,7 +87,13 @@ export function MapEditor() {
   )
   useEditorKeys(doc, commit, travel)
 
-  const viewMode = useMapUI((s) => s.viewMode)
+  const mode = useUI((s) => s.mode)
+  // Nothing the GM had in hand carries over to the players' screen.
+  useEffect(() => {
+    if (mode !== 'player') return
+    const { tool, set } = useMapUI.getState()
+    set({ selected: [], ...(PLAY_TOOLS.has(tool) && tool !== 'token' ? {} : { tool: 'select' as const }) })
+  }, [mode])
 
   if (!id) return <Empty text="No map open. Pick one from the Maps list." />
   if (error) return <Empty text={(error as Error).message} />
@@ -97,7 +105,11 @@ export function MapEditor() {
       <div className="pointer-events-none absolute inset-x-3 top-3 flex items-start gap-2">
         <div className={cn(floating, 'pointer-events-auto flex h-9 min-w-0 shrink items-center gap-1 pr-1 pl-1')}>
           <IconButton icon={LayoutGrid} label="All maps" onClick={() => useUI.getState().setView('maps')} />
-          <MapTitle id={id} title={node?.title ?? id} />
+          {mode === 'gm' ? (
+            <MapTitle id={id} title={node?.title ?? id} />
+          ) : (
+            <span className="truncate px-1.5 font-serif text-sm font-medium text-fg">{node?.title}</span>
+          )}
         </div>
         <div className="flex-1" />
         <ViewControls id={id} doc={doc} commit={commit} />
@@ -105,20 +117,18 @@ export function MapEditor() {
       <div className="pointer-events-none absolute top-15 bottom-16 left-3">
         <ToolRail ink={!!doc.ink} />
       </div>
-      {viewMode === 'gm' && (
+      {mode === 'gm' && (
         <div className="pointer-events-none absolute top-15 right-3 bottom-16 flex flex-col items-end">
           <SelectionPanel doc={doc} commit={commit} />
         </div>
       )}
       <div className="pointer-events-none absolute inset-x-3 bottom-3 flex items-end justify-between gap-2">
-        <div className="pointer-events-auto shrink-0">
-          <SceneDock doc={doc} commit={commit} preview={setDoc} />
-        </div>
+        <div className="pointer-events-auto w-[9.5rem] shrink-0">{mode === 'gm' && <LightPanel doc={doc} commit={commit} preview={setDoc} />}</div>
         <div className="pointer-events-auto flex min-w-0 justify-center">
           <TokenDock doc={doc} commit={commit} />
         </div>
-        {/* Balances the scene dock so the token dock stays centered. */}
-        <div className="w-[7.5rem] shrink" />
+        {/* Balances the light button so the token dock stays centered. */}
+        <div className="w-[9.5rem] shrink" />
       </div>
     </div>
   )
@@ -217,8 +227,7 @@ function MapSettings({ doc, commit }: { doc: MapDoc; commit: (d: MapDoc) => void
 }
 
 function ViewControls({ id, doc, commit }: { id: string; doc: MapDoc; commit: (d: MapDoc) => void }) {
-  const viewMode = useMapUI((s) => s.viewMode)
-  const set = useMapUI((s) => s.set)
+  const mode = useUI((s) => s.mode)
   const exportSvg = async (opts: Parameters<typeof api.exportMapSvg>[1]) => {
     try {
       const file = await api.exportMapSvg(id, opts)
@@ -229,17 +238,16 @@ function ViewControls({ id, doc, commit }: { id: string; doc: MapDoc; commit: (d
   }
   return (
     <div className={cn(floating, 'pointer-events-auto flex h-9 shrink-0 items-center gap-1 px-1')}>
-      <Segmented
-        label="View as"
-        value={viewMode}
-        onChange={(v) => set({ viewMode: v, ...(v === 'player' ? { selected: [], tool: 'select' } : {}) })}
-        options={[
-          { value: 'gm', label: 'GM', icon: ShieldUser, showLabel: true },
-          { value: 'player', label: 'Players', icon: Eye, showLabel: true },
-        ]}
-      />
+      {mode === 'gm' && (
+        <Tooltip content={doc.ready ? 'Listed in the players’ mode' : 'List this map in the players’ mode'}>
+          <Button aria-pressed={!!doc.ready} onClick={() => commit({ ...doc, ready: doc.ready ? undefined : true })}>
+            <CircleCheck size={16} aria-hidden className={doc.ready ? 'text-success' : 'text-fg-faint'} />
+            {doc.ready ? 'Ready' : 'Not ready'}
+          </Button>
+        </Tooltip>
+      )}
       <IconButton icon={Maximize} label="Fit map to screen" onClick={() => window.dispatchEvent(new Event('maquest:map-fit'))} />
-      {viewMode === 'gm' && (
+      {mode === 'gm' && (
         <>
           <Separator vertical />
           <Popover
@@ -290,6 +298,21 @@ function useEditorKeys(doc: MapDoc | null, commit: (d: MapDoc) => void, travel: 
         // A focused field would keep showing its old value.
         if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur()
         travel(key === 'y' || e.shiftKey ? 'redo' : 'undo')
+      } else if (key === 'o' && !mod && !e.altKey && selected.length) {
+        // Doors open and close, lamps go out and light up; several at once end up the same way.
+        const things = d.objects.filter((o) => selected.includes(o.id)).filter(isThing)
+        if (!things.length) return
+        e.preventDefault()
+        const doors = things.filter((o) => o.kind === 'door')
+        const open = !doors.every((o) => o.open)
+        const off = things.some((o) => o.kind === 'light' && !o.off) || undefined
+        commit(withExplored(things.reduce((next, o) => patchObject(next, o.id, o.kind === 'door' ? { open } : { off }), d)))
+      } else if (e.key === 'Escape') {
+        if (selected.length) select([])
+        else if (tool !== 'select') set({ tool: 'select' })
+      } else if (useUI.getState().mode === 'player' && !(e.key.startsWith('Arrow') && selected.every((id) => d.tokens.some((t) => t.id === id)))) {
+        // Players walk their characters and use doors and lamps; everything below changes the map.
+        return
       } else if (mod && key === 'a') {
         e.preventDefault()
         select([...d.objects.map((o) => o.id), ...d.tokens.map((t) => t.id)])
@@ -311,15 +334,6 @@ function useEditorKeys(doc: MapDoc | null, commit: (d: MapDoc) => void, travel: 
       } else if ((e.key === '[' || e.key === ']') && selected.length) {
         e.preventDefault()
         commit(reorder(d, selected, e.key === ']' ? (e.shiftKey ? 'front' : 'forward') : e.shiftKey ? 'back' : 'backward'))
-      } else if (key === 'o' && !mod && !e.altKey && selected.length) {
-        const doors = d.objects.filter((o) => o.kind === 'door' && selected.includes(o.id))
-        if (!doors.length) return
-        e.preventDefault()
-        const open = !doors.every((o) => o.kind === 'door' && o.open)
-        commit(withExplored(doors.reduce((next, o) => patchObject(next, o.id, { open }), d)))
-      } else if (e.key === 'Escape') {
-        if (selected.length) select([])
-        else if (tool !== 'select') set({ tool: 'select' })
       }
     }
     window.addEventListener('keydown', keys)

@@ -51,10 +51,11 @@ feature can continue across conversations and agents. Branch for the first itera
   - `zone` — base light level (%) inside a shape.
 - Shapes: `rect` (w, h, corner radius), `ellipse` (rx, ry), `path` (points with optional bezier handles, open or
   closed). Every object has `x`, `y`, `rotation`.
-- `tokens`: name, cell position, size, color, optional linked node (character), `vision` (radius in grid units,
-  darkvision), `player` (reveals fog).
+- `tokens`: name, cell position, size, color, optional linked node (character), `player` (reveals fog).
+- `sight`: how far every player character sees, in cells: `range` (in light, unlimited when absent) and `dark` (2).
 - `light`: `enabled`, `ambient` (0-100 %).
-- `fog`: `enabled`, `explored` polygons (merged as players move), reset.
+- `fog`: `enabled` (default on), `explored` polygons (merged as players move), reset.
+- `ready`: listed in the players' mode.
 
 ### Geometry
 
@@ -152,6 +153,23 @@ Phase 1 is implemented on branch `feat/map-maker`. All requirements above have a
 - Tool options are a vertical panel level with the active tool. Single-letter shortcuts show on the buttons.
 - Keys reach the map while a checkbox, slider, color or list has focus (`ownsKey`); undo is queued behind saves in flight.
 
+### Phase 6 (GM and players modes, branch `map-play-mode`)
+
+- **Mode is app-wide** (`mode` in `store.ts`, `ModeSwitch` in the title bar, also before a project is open). Players mode shows
+  only a list of map names marked `ready` (`PlayList`) and the map itself; no canvas, sidebar, previews or editing. Play on a
+  recent project opens it that way. Play on a map card opens the map without marking it ready.
+- **Radial menus** (`RadialMenu`, `ThingMenu`) around doors and lamps, with places that depend only on the door's width, so opening
+  moves nothing. Players get Open/Close and Break/Repair, or Light up/Put out, and only for things they have seen. O does the
+  first of these. Lamps can be `off`.
+- **One light button** (`LightPanel`, bottom left, GM only) unfolds into a sky that sets the ambient light, switches for the
+  simulation and fog, and the two sight ranges. Old per-token `vision`/`darkvision` becomes `sight` on read (`upgradeMap`).
+- **Tokens inside rock see nothing** (`insideRock`): solid walls, and everything outside the floor of an indoor map.
+- The GM sees fog only once a player character stands on the map.
+- **Extending** left and up (`extendMap`, edge handles, MCP `grid.extend`) shifts everything, explored fog included.
+- **Terrain** strokes of one fill merge into one shape and carve other terrain out of their way (`paintTerrain`). Textures are drawn
+  in map space and tile without seams, so the pattern stays put while the shape grows or shrinks.
+- **Undo** steps check for duplicate ids only among the files they bring back, and in a map only touch that map.
+
 ### Known gaps (next candidates)
 
 - No in-editor clipboard (copy/paste between maps); duplicate (Ctrl+D) only.
@@ -184,3 +202,5 @@ Phase 1 is implemented on branch `feat/map-maker`. All requirements above have a
 - 2026-12-27 — Reworked map creation, navigation, drawing, terrain, print patterns, wall hatching and grid handles. Added geometry and Electron coverage.
 - 2026-12-27 — Phase 5: simulated light with percent levels and zones, doors that fill passages with switches around them, spaces
   that always merge, straight wall lines, graphics-app resize modifiers, vertical tool options, undo with focused controls.
+- 2026-12-28 — Phase 6: GM/Players modes for the whole app, radial menus for doors and lamps, one light panel, map-wide sight
+  ranges, extending left and up, merging terrain with seamless textures, no sight inside rock, undo fixes.

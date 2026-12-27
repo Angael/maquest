@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { bake, joinPaths, objectRegion, regionShape, worldPoints, type BakeOp } from './geometry'
+import { extendMap } from './drawing'
 import {
   DiagonalRule,
   Fill,
@@ -9,6 +10,7 @@ import {
   MapObject,
   OBJECT_KINDS,
   Token,
+  SightRange,
   Lighting,
   freeMapId,
   upgradeObject,
@@ -41,13 +43,27 @@ export const MapOp = z.discriminatedUnion('op', [
   }),
   z.object({ op: z.literal('show'), layer: z.string().describe('Show this layer; layers of its group hide (before/after swap)') }),
   z.object({ op: z.literal('token'), id: z.string().optional().describe('Existing token id to change; omit to add'), set: Loose }),
-  z.object({ op: z.literal('grid'), set: Loose.describe('cols, rows, size, unit {amount,name}, diagonal, show, color, opacity') }),
+  z.object({
+    op: z.literal('grid'),
+    set: Loose.default({}).describe('cols, rows, size, unit {amount,name}, diagonal, show, color, opacity'),
+    extend: z
+      .object({ left: z.number().int(), top: z.number().int(), right: z.number().int(), bottom: z.number().int() })
+      .partial()
+      .optional()
+      .describe('Cells to add along each edge (negative removes); left and top move everything so the drawing stays in place'),
+  }),
   z.object({ op: z.literal('style'), set: Loose.describe('background, floor (fills), wall {color,width}') }),
   z.object({
     op: z.literal('fog'),
     enabled: z.boolean().optional(),
     reset: z.boolean().optional().describe('Forget what players have explored'),
   }),
+  z.object({
+    op: z.literal('sight'),
+    range: z.number().positive().nullable().optional().describe('Cells player characters see where it is lit; null = no limit'),
+    dark: z.number().nonnegative().optional().describe('Cells they see in the dark'),
+  }),
+  z.object({ op: z.literal('ready'), ready: z.boolean().describe('List the map in the players mode') }),
   z.object({
     op: z.literal('light'),
     enabled: z.boolean().optional().describe('Simulate light; off = evenly lit'),
@@ -194,6 +210,7 @@ function applyOne(doc: MapDoc, op: MapOp): string {
       const set = { ...op.set }
       if (set.diagonal !== undefined) DiagonalRule.parse(set.diagonal)
       doc.grid = Grid.parse({ ...doc.grid, ...set, unit: { ...doc.grid.unit, ...(set.unit as object | undefined) } })
+      if (op.extend) Object.assign(doc, extendMap(doc, op.extend))
       return `grid ${doc.grid.cols}×${doc.grid.rows}, 1 cell = ${doc.grid.unit.amount} ${doc.grid.unit.name}`
     }
     case 'style': {
@@ -208,6 +225,14 @@ function applyOne(doc: MapDoc, op: MapOp): string {
       if (op.reset) doc.fog.explored = []
       return `fog ${doc.fog.enabled ? 'on' : 'off'}${op.reset ? ', explored reset' : ''}`
     }
+    case 'sight': {
+      const { range, dark } = op
+      doc.sight = SightRange.parse({ range: range === null ? undefined : (range ?? doc.sight.range), dark: dark ?? doc.sight.dark })
+      return sightText(doc)
+    }
+    case 'ready':
+      doc.ready = op.ready || undefined
+      return doc.ready ? 'ready to play' : 'not ready to play'
     case 'light': {
       doc.light = Lighting.parse({ enabled: op.enabled ?? (op.ambient !== undefined || doc.light.enabled), ambient: op.ambient ?? doc.light.ambient })
       return lightText(doc)
@@ -260,6 +285,8 @@ export function joinObjects(doc: MapDoc, ids: readonly string[]): string {
 
 // ---------- summaries for agents ----------
 
+const sightText = (doc: MapDoc) =>
+  `players see ${doc.sight.range === undefined ? 'without limit' : `${r1(doc.sight.range)} cells`} in light, ${r1(doc.sight.dark)} in the dark`
 const lightText = (doc: MapDoc) => (doc.light.enabled ? `light simulated, ambient ${r1(doc.light.ambient)}%` : 'light off (evenly lit)')
 const r1 = (n: number) => Math.round(n * 100) / 100
 
@@ -299,7 +326,7 @@ export function objectLine(o: MapObject): string {
       what = JSON.stringify(o.text)
       break
     case 'light':
-      what = `radius ${r1(o.radius)} ${r1(o.level)}%`
+      what = `radius ${r1(o.radius)} ${r1(o.level)}%${o.off ? ' off' : ''}`
       break
     case 'zone':
       what = `${shapeText(o)} ${r1(o.level)}%`
@@ -312,8 +339,8 @@ export function objectLine(o: MapObject): string {
 export function mapSummary(doc: MapDoc, full = false): string {
   const g = doc.grid
   const lines = [
-    `Map ${g.cols}×${g.rows} cells, 1 cell = ${g.unit.amount} ${g.unit.name}, diagonals ${g.diagonal}, grid ${g.show ? 'shown' : 'hidden'}, ${doc.environment ?? 'indoors'}${doc.ink ? ', ink-saving' : ''}`,
-    `Fog ${doc.fog.enabled ? 'on' : 'off'}, ${lightText(doc)}, explored ${doc.fog.explored.length} areas`,
+    `Map ${g.cols}×${g.rows} cells, 1 cell = ${g.unit.amount} ${g.unit.name}, diagonals ${g.diagonal}, grid ${g.show ? 'shown' : 'hidden'}, ${doc.environment ?? 'indoors'}${doc.ink ? ', ink-saving' : ''}${doc.ready ? ', ready to play' : ''}`,
+    `Fog ${doc.fog.enabled ? 'on' : 'off'}, ${lightText(doc)}, ${sightText(doc)}, explored ${doc.fog.explored.length} areas`,
   ]
   if (doc.layers.length)
     lines.push(`Layers: ${doc.layers.map((l) => `${l.id} "${l.name}"${l.group ? ` [group ${l.group}]` : ''} ${l.visible ? 'visible' : 'hidden'}`).join('; ')}`)
@@ -324,7 +351,7 @@ export function mapSummary(doc: MapDoc, full = false): string {
     for (const o of doc.objects) lines.push(`- ${objectLine(o)}`)
     for (const t of doc.tokens)
       lines.push(
-        `- ${t.id} token "${t.name}" at (${r1(t.x)}, ${r1(t.y)}) size ${t.size}${t.player ? ' player' : ''}${t.vision !== undefined ? ` vision ${t.vision}` : ''}${t.darkvision ? ` darkvision ${t.darkvision}` : ''}${t.node ? ` node ${t.node}` : ''}${t.layers.length ? ` layers ${t.layers.join(',')}` : ''}`,
+        `- ${t.id} token "${t.name}" at (${r1(t.x)}, ${r1(t.y)}) size ${t.size}${t.player ? ' player' : ''}${t.node ? ` node ${t.node}` : ''}${t.layers.length ? ` layers ${t.layers.join(',')}` : ''}`,
       )
   } else if (doc.objects.length) lines.push('Read with full=true for every object.')
   return lines.join('\n')

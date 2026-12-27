@@ -1,6 +1,7 @@
 import {
   areaRegions,
   insideRings,
+  isSolid,
   objectRegion,
   objectRings,
   roomRegion,
@@ -21,8 +22,8 @@ export type Overlay = 'none' | 'gm' | 'player'
 export type RenderOptions = {
   /** Resolves a media path (media/x.png) to an href (URL or data URI). Default: the path itself. */
   imageHref?: (src: string) => string
-  /** edit adds hit shapes, subtract outlines and light markers; export is the clean picture. */
-  mode?: 'edit' | 'export'
+  /** edit adds hit shapes, subtract outlines and light markers; play shows lamps to use, under the fog; export is the clean picture. */
+  mode?: 'edit' | 'play' | 'export'
   /** Grid lines (default: the map's grid.show). */
   grid?: boolean
   tokens?: boolean
@@ -180,7 +181,9 @@ function door(o: Extract<MapObject, { kind: 'door' }>, wall: { color: string; wi
     )
   const leaves = o.variant === 'double' ? [-1, 1] : [-1]
   const leafW = o.variant === 'double' ? w / 2 : w
-  const parts: SvgEl[] = [h('rect', { x: num(-w / 2), y: num(-t / 2), width: num(w), height: num(t), fill: 'transparent' })]
+  // Thicker than the door itself, so its doorway is easy to hit whether it stands open or closed.
+  const grab = Math.max(t, 0.5)
+  const parts: SvgEl[] = [h('rect', { x: num(-w / 2), y: num(-grab / 2), width: num(w), height: num(grab), fill: 'transparent' })]
   for (const side of leaves) {
     // Hinge at the leaf's outer end; an open leaf swings 80° away from the wall.
     const hinge = side * (w / 2)
@@ -190,6 +193,15 @@ function door(o: Extract<MapObject, { kind: 'door' }>, wall: { color: string; wi
   if (edit && o.variant === 'secret') parts.push(h('text', { x: 0, y: num(-t), 'font-size': 0.35, 'text-anchor': 'middle', fill: '#c2410c' }, 'S'))
   return h('g', base, ...parts)
 }
+
+/** A lamp as a thing to grab or switch: glowing, or gray once it is out. */
+const lamp = (o: Extract<MapObject, { kind: 'light' }>): SvgEl =>
+  h(
+    'g',
+    { 'data-id': o.id, 'data-kind': 'light', transform: transformOf(o) },
+    h('circle', { r: 0.28, fill: o.off ? '#57534e' : o.color, 'fill-opacity': 0.9, stroke: '#3b2a10', 'stroke-width': 0.04 }),
+    h('circle', { r: 0.12, fill: o.off ? '#292524' : '#ffffff' }),
+  )
 
 function token(t: Token, prefix: string, href: (src: string) => string): SvgEl {
   const r = t.size * 0.42
@@ -235,9 +247,6 @@ function token(t: Token, prefix: string, href: (src: string) => string): SvgEl {
         ),
   )
 }
-
-type Wall = Extract<MapObject, { kind: 'wall' }>
-const isSolid = (o: MapObject): o is Wall => o.kind === 'wall' && !!(o.solid || o.fill) && (o.shape.type !== 'path' || o.shape.closed)
 
 /** A wall line: its color at full width, with the material texture inside so the wall still reads as an edge. */
 function wallStroke(d: string, color: string, width: number, texture: string | undefined, prefix: string, attrs: Record<string, string>): SvgEl[] {
@@ -304,7 +313,7 @@ function fogOverlay(cols: number, rows: number, explored: Multi, visible: Multi,
         ),
       ),
     ),
-    h('rect', { width: cols, height: rows, fill: '#0c0b0a', 'fill-opacity': player ? 1 : 0.55, mask: `url(#${id}-mask)` }),
+    h('rect', { width: cols, height: rows, fill: '#0c0b0a', 'fill-opacity': player ? 1 : 0.4, mask: `url(#${id}-mask)` }),
   )
 }
 
@@ -332,7 +341,9 @@ export function renderMap(doc: MapDoc, opts: RenderOptions = {}): Scene {
   const objects = visibleObjects(doc)
   const floor = roomRegion(doc, objects)
   const geometry = wallGeometry(doc, objects, floor)
-  const fogOn = doc.fog.enabled && (opts.fog ?? 'none') !== 'none'
+  // Before anyone stands on the map there is nothing to fog for the GM.
+  const watched = opts.fog !== 'gm' || doc.tokens.some((t) => t.player)
+  const fogOn = doc.fog.enabled && (opts.fog ?? 'none') !== 'none' && watched
   const lightOn = (opts.lighting ?? 'none') !== 'none' && doc.light.enabled
   const sight = opts.sight ?? (fogOn ? computeSight(doc, objects, geometry) : undefined)
 
@@ -376,7 +387,8 @@ export function renderMap(doc: MapDoc, opts: RenderOptions = {}): Scene {
     const a = areas.find((x) => x.object === o)!
     const attrs = { 'data-id': o.id, 'data-kind': 'area', ...paint(o.fill, prefix) }
     terrain.push(
-      a.cut
+      // Patterns hang on the map, not on the shape, so neighboring and moved patches line up.
+      a.cut || o.fill.texture
         ? h('path', { ...attrs, d: multiD(a.region), 'fill-rule': 'evenodd' })
         : h('path', { ...attrs, d: shapeD(o.shape), transform: transformOf(o), 'fill-rule': 'evenodd' }),
     )
@@ -545,19 +557,13 @@ export function renderMap(doc: MapDoc, opts: RenderOptions = {}): Scene {
       ),
     )
 
+  const lamps = mode === 'play' ? objects.flatMap((o) => (o.kind === 'light' ? [lamp(o)] : [])) : []
+
   // Handles for the light in the editor: a lamp per source, a percent tag in the middle of each zone.
   const lights = edit
     ? objects.flatMap((o) => {
         const base = { 'data-id': o.id, 'data-kind': o.kind, transform: transformOf(o) }
-        if (o.kind === 'light')
-          return [
-            h(
-              'g',
-              base,
-              h('circle', { r: 0.28, fill: o.color, 'fill-opacity': 0.9, stroke: '#3b2a10', 'stroke-width': 0.04 }),
-              h('circle', { r: 0.12, fill: '#ffffff' }),
-            ),
-          ]
+        if (o.kind === 'light') return [lamp(o)]
         if (o.kind !== 'zone') return []
         const tag = roomiest(o)
         return [
@@ -593,6 +599,7 @@ export function renderMap(doc: MapDoc, opts: RenderOptions = {}): Scene {
         'pointer-events': 'none',
       }),
     )
+  overlays.push(...lamps)
   if (fogOn && sight) {
     const explored = doc.fog.explored as Multi
     const player = opts.fog === 'player'

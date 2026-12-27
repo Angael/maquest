@@ -20,8 +20,6 @@ export type MapTool =
   | 'eraser'
 export type ShapeKind = 'rect' | 'ellipse' | 'polygon' | 'freehand'
 export type RulerMode = 'line' | 'cells'
-/** gm: everything visible, fog see-through. player: what the players see. */
-export type MapViewMode = 'gm' | 'player'
 /** Snap step in cells (0 = off). */
 export type Snap = 0 | 0.5 | 1
 /** What the token buttons place: player characters reveal the fog; enemies and NPCs only show where players see. */
@@ -62,7 +60,6 @@ type MapUI = {
   tokenKind: TokenKind
   /** What the light tool places: a lamp, or a zone with its own base level. */
   lightKind: 'source' | 'zone'
-  viewMode: MapViewMode
   /** Media path the image tool places. */
   image: string | null
   /** Selected object/token ids in the open map. */
@@ -88,7 +85,6 @@ export const useMapUI = create<MapUI>()(
       ruler: 'cells',
       tokenKind: 'player',
       lightKind: 'source',
-      viewMode: 'gm',
       image: null,
       selected: [],
       activeLayer: null,
@@ -104,7 +100,12 @@ export const useMapUI = create<MapUI>()(
       migrate: (state) => ({ ...(state as MapUI), tool: 'select', selected: [] }),
       // Older versions stored one `snap` for every tool; new tools get their default snap.
       merge: (persisted, current) => {
-        const { snap: _old, panel: _panel, ...p } = (persisted ?? {}) as Partial<MapUI> & { snap?: unknown; panel?: unknown }
+        const {
+          snap: _old,
+          panel: _panel,
+          viewMode: _mode,
+          ...p
+        } = (persisted ?? {}) as Partial<MapUI> & { snap?: unknown; panel?: unknown; viewMode?: unknown }
         return { ...current, ...p, snaps: { ...SNAP_DEFAULTS, ...p.snaps } }
       },
     },
