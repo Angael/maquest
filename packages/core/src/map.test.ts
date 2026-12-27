@@ -9,6 +9,8 @@ import {
   applyMapOps,
   doorSpot,
   drawStructure,
+  extendMap,
+  MapDoc as MapSchema,
   lightField,
   moveDoorEnd,
   paintTerrain,
@@ -47,6 +49,17 @@ const area = (m: ReturnType<typeof roomRegion>) =>
       }, 0),
     0,
   )
+
+const hero = (x: number, y: number): MapOp => ({ op: 'token', id: 'hero', set: { name: 'Hero', x, y, player: true } })
+
+const sightOf = (tokens: object[]) => MapSchema.parse({ tokens }).sight
+
+const stroke = (x0: number, x1: number, y = 5) => [
+  { x: x0, y },
+  { x: x1, y },
+]
+
+const kinds = (d: MapDoc) => d.objects.map((o) => (o.kind === 'area' ? o.fill.texture : o.kind))
 
 const edit = (doc: MapDoc, ops: MapOp[]) => applyMapOps(doc, ops).doc
 
@@ -100,15 +113,16 @@ test('fog: a player inside a closed room sees only the room; explored grows', ()
   assert.ok(Math.abs(area(explored) - seen) < 0.1)
 })
 
-test('fog: in the dark a player sees only lit areas and darkvision', () => {
+test('fog: in the dark a player sees only lit areas and what is close', () => {
   const doc = edit(emptyMap(), [
-    { op: 'token', set: { name: 'Hero', x: 5.5, y: 5.5, player: true, darkvision: 2 } },
+    { op: 'token', set: { name: 'Hero', x: 5.5, y: 5.5, player: true } },
+    { op: 'sight', dark: 2 },
     { op: 'add', object: { kind: 'light', x: 15.5, y: 5.5, radius: 3 } },
     { op: 'light', enabled: true, ambient: 0 },
     { op: 'fog', enabled: true },
   ])
   const seen = area(sight(doc).visible)
-  // The darkvision circle, plus the light and a little of its glow.
+  // The circle around the hero, plus the light and a little of its glow.
   assert.ok(seen > Math.PI * (4 + 6) && seen < Math.PI * (4 + 25), `saw ${seen}`)
   // Without the simulation everything is evenly lit.
   assert.ok(area(sight(edit(doc, [{ op: 'light', enabled: false }])).visible) > 500)
@@ -502,12 +516,13 @@ test('brush erases only the drawing layer and print patterns survive a disk roun
 test('grid density scales shapes, fog, and sight in the same coordinate system', () => {
   const doc = edit(emptyMap(), [
     { op: 'add', object: { kind: 'room', name: 'Hidden', x: 3, y: 3, shape: { type: 'ellipse', rx: 1, ry: 2 } } },
-    { op: 'token', set: { name: 'Scout', x: 1, y: 2, vision: 3 } },
+    { op: 'token', set: { name: 'Scout', x: 1, y: 2 } },
+    { op: 'sight', range: 3, dark: 1 },
   ])
   doc.fog.explored = rectRegion(1, 1, 2, 2)
   const next = regrid(doc, 60)
   assert.equal(next.grid.rows, 40)
-  assert.equal(next.tokens[0].vision, 6)
+  assert.deepEqual(next.sight, { range: 6, dark: 2 })
   assert.equal(area(next.fog.explored), 16)
   assert.deepEqual(next.objects[0], { ...doc.objects[0], x: 6, y: 6, shape: { type: 'ellipse', rx: 2, ry: 4 } })
   assert.doesNotMatch(mapSvg(next, { mode: 'edit' }), /Hidden/)
@@ -520,4 +535,90 @@ test('extending an older room preserves prior cuts outside the stroke', () => {
   ])
   const next = drawStructure(doc, { x: 9, y: 5, rotation: 0, shape: { type: 'rect', w: 2, h: 2 } }, false)
   assert.equal(area(roomRegion(next)), 62)
+})
+
+test('nothing is seen from inside rock, solid walls or buildings', () => {
+  const room: MapOp = { op: 'add', object: { kind: 'room', x: 10, y: 10, shape: { type: 'rect', w: 6, h: 6 } } }
+  const outdoors = { ...emptyMap(), environment: 'outdoors' as const }
+  const indoors = { ...emptyMap(), environment: 'indoors' as const }
+  assert.deepEqual(sight(edit(outdoors, [room, hero(10.5, 10.5)])).visible, [])
+  assert.ok(area(sight(edit(outdoors, [room, hero(3.5, 3.5)])).visible) > 200)
+  assert.deepEqual(sight(edit(indoors, [room, hero(3.5, 3.5)])).visible, [])
+  assert.equal(Math.round(area(sight(edit(indoors, [room, hero(10.5, 10.5)])).visible)), 36)
+  // An empty indoor map has nothing carved yet, and a pillar is solid in the middle of a room.
+  assert.ok(area(sight(edit(indoors, [hero(3.5, 3.5)])).visible) > 200)
+  const pillar: MapOp = { op: 'add', object: { kind: 'wall', solid: true, x: 10.5, y: 10.5, shape: { type: 'rect', w: 2, h: 2 } } }
+  assert.deepEqual(sight(edit(indoors, [room, pillar, hero(10.5, 10.5)])).visible, [])
+})
+
+test('sight is one rule for the map; token vision and darkvision of older files become it', () => {
+  const t = { id: 'a', name: 'A', x: 1, y: 1, player: true }
+  assert.deepEqual(sightOf([{ ...t, vision: 6, darkvision: 12 }]), { range: 6, dark: 12 })
+  assert.deepEqual(
+    sightOf([
+      { ...t, vision: 6 },
+      { ...t, id: 'b', darkvision: 4 },
+    ]),
+    { dark: 4 },
+  )
+  assert.deepEqual(sightOf([t]), { dark: 2 })
+  const open = edit(emptyMap(), [
+    { op: 'token', set: { x: 15, y: 10, player: true } },
+    { op: 'sight', range: 4 },
+  ])
+  assert.ok(Math.abs(area(sight(open).visible) - Math.PI * 16) < 0.5)
+  assert.equal(edit(open, [{ op: 'sight', range: null }]).sight.range, undefined)
+})
+
+test('fog is on for new maps, and older project defaults do not turn it off', () => {
+  assert.equal(emptyMap().fog.enabled, true)
+  assert.equal(emptyMap({}, { fog: { enabled: false } }).fog.enabled, false)
+  const old = emptyMap({}, { fog: { enabled: false, ambient: 'dim' } })
+  assert.equal(old.fog.enabled, true)
+  assert.deepEqual(old.light, { enabled: true, ambient: 40 })
+})
+
+test('a map grows and shrinks on every side with the drawing in place', () => {
+  const doc = edit(emptyMap(), [
+    { op: 'add', object: { kind: 'label', x: 3, y: 4, text: 'Gate' } },
+    { op: 'token', set: { name: 'Hero', x: 5.5, y: 5.5 } },
+  ])
+  doc.fog.explored = rectRegion(1, 1, 2, 2)
+  const next = extendMap(doc, { left: 4, top: 2, right: 1 })
+  assert.deepEqual([next.grid.cols, next.grid.rows], [35, 22])
+  assert.deepEqual([next.objects[0].x, next.objects[0].y, next.tokens[0].x, next.tokens[0].y], [7, 6, 9.5, 7.5])
+  assert.deepEqual(next.fog.explored, rectRegion(5, 3, 2, 2))
+  assert.deepEqual(extendMap(next, { left: -4, top: -2, right: -1 }), doc)
+  assert.deepEqual(edit(doc, [{ op: 'grid', set: {}, extend: { left: 4, top: 2, right: 1 } }]), next)
+  // At the largest size nothing slides.
+  const full = extendMap({ ...doc, grid: { ...doc.grid, cols: 500 } }, { left: 5 })
+  assert.equal(full.objects[0].x, 3)
+})
+
+test('strokes of one terrain are one shape, other terrain gives way, and patterns hang on the map', () => {
+  const grass = { texture: 'grass' }
+  let doc = paintTerrain(emptyMap(), stroke(2, 6), 2, grass)
+  doc = paintTerrain(doc, stroke(5, 10), 2, grass)
+  assert.deepEqual(kinds(doc), ['grass'])
+  doc = paintTerrain(doc, stroke(6, 6), 2, { texture: 'water' })
+  assert.deepEqual(kinds(doc).toSorted(), ['grass', 'grass', 'water'])
+  const regions = areaRegions(doc)
+  for (const a of regions) for (const b of regions) if (a !== b) assert.ok(area(intersection(a.region, b.region)) < 0.01)
+  // Painting the gap over joins it again.
+  doc = paintTerrain(doc, stroke(4, 8), 2.2, grass)
+  assert.deepEqual(kinds(doc), ['grass'])
+  assert.equal(new Set(doc.objects.map((o) => o.id)).size, doc.objects.length)
+  assert.doesNotMatch(mapSvg(doc).match(/<path data-id="area1"[^>]*>/)![0], /transform/)
+})
+
+test('a lamp that is out sheds no light', () => {
+  const doc = edit(emptyMap(), [
+    { op: 'add', object: { kind: 'light', id: 'torch', x: 15.5, y: 10.5 } },
+    { op: 'light', enabled: true, ambient: 0 },
+  ])
+  assert.ok(lightField(doc).level.some((v) => v > 0.5))
+  const out = edit(doc, [{ op: 'update', id: 'torch', set: { off: true } }])
+  assert.ok(lightField(out).level.every((v) => v === 0))
+  // Players find it on their map all the same, to light it again.
+  assert.match(mapSvg(out, { mode: 'play' }), /data-id="torch"/)
 })

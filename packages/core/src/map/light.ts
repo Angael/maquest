@@ -3,6 +3,7 @@ import {
   circle,
   difference,
   insideRings,
+  insideRock,
   intersection,
   objectRegion,
   objectRings,
@@ -103,7 +104,7 @@ const rgb = (hex: string) => [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i
 
 /** Computes the light of a map. Cached by what it depends on, so moving tokens or relabeling costs nothing. */
 export function lightField(doc: MapDoc, objects = visibleObjects(doc), geo = wallGeometry(doc, objects), draft = false): LightField {
-  const lights = objects.filter((o): o is LightObject => o.kind === 'light' && o.radius > 0 && o.level > 0)
+  const lights = objects.filter((o): o is LightObject => o.kind === 'light' && !o.off && o.radius > 0 && o.level > 0)
   const zones = objects.filter((o): o is Extract<MapObject, { kind: 'zone' }> => o.kind === 'zone')
   const walls = sightSegments(geo)
   const { cols, rows } = doc.grid
@@ -333,18 +334,19 @@ export function sight(doc: MapDoc, objects = visibleObjects(doc), geo = wallGeom
   let visible: Multi = []
   for (const t of doc.tokens) {
     if (!t.player || t.hidden || !layerVisible(doc, t.layers)) continue
-    visible = union(visible, tokenSight(t, segments, far, lit))
+    if (insideRock(doc, t, objects)) continue
+    visible = union(visible, tokenSight(doc, t, segments, far, lit))
   }
   return { visible, lit }
 }
 
-/** What one token sees: in range and in light, plus its darkvision. */
-function tokenSight(t: Token, segments: readonly Segment[], far: number, lit: Multi | null): Multi {
-  const range = t.vision ?? far
-  const los = visibility(t, segments, Math.max(range, t.darkvision ?? 0))
-  const inRange = t.vision === undefined ? los : intersection(los, circle(t, range))
+/** What one token sees: lit places in range, and what is close enough to make out in the dark. */
+function tokenSight(doc: MapDoc, t: Token, segments: readonly Segment[], far: number, lit: Multi | null): Multi {
+  const { range = far, dark } = doc.sight
+  const los = visibility(t, segments, Math.max(range, lit ? dark : 0))
+  const inRange = doc.sight.range === undefined ? los : intersection(los, circle(t, range))
   if (!lit) return inRange
-  const darkSeen = t.darkvision ? intersection(los, circle(t, t.darkvision)) : []
+  const darkSeen = dark ? intersection(los, circle(t, dark)) : []
   // Players always see their own square.
   return union(intersection(inRange, lit), darkSeen, circle(t, Math.max(0.5, t.size / 2), 24))
 }
