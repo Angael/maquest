@@ -181,3 +181,30 @@ test('filling one template field keeps the other empty fields', (t) => {
   history.record(project, () => project.updateNode(c.id, { fields: { role: '', want: null } }))
   assert.deepEqual(new Project(project.root).requireNode(c.id).fields, { role: '', need: '', flaw: '' })
 })
+
+test('undo works in a project that already has the same id in two folders', (t) => {
+  const { project, history } = fixture(t)
+  const note = project.createNode({ type: 'note', title: 'Mill' })
+  fs.mkdirSync(path.join(project.root, 'locations'), { recursive: true })
+  fs.writeFileSync(path.join(project.root, 'locations', `${note.id}.md`), '---\ntype: location\ntitle: Mill\n---\n')
+  const other = project.createNode({ type: 'note', title: 'Other' })
+  history.record(project, () => project.updateNode(other.id, { body: 'Changed\n' }))
+  history.undo(project)
+  assert.doesNotMatch(project.requireNode(other.id).body, /Changed/)
+})
+
+test('undo on a map takes back only that map, past unrelated edits, and never its creation', (t) => {
+  const { project, history } = fixture(t)
+  const map = history.record(project, () => project.createNode({ type: 'map', title: 'Keep' }))
+  const file = path.relative(project.root, project.mapPath(map.id))
+  const cols = () => new Project(project.root).readMap(map.id).grid.cols
+  history.record(project, () => project.editMap(map.id, [{ op: 'grid', set: { cols: 12 } }]))
+  history.record(project, () => project.createNode({ type: 'note', title: 'Later' }))
+  history.undo(project, file)
+  assert.equal(cols(), 30)
+  assert.ok(project.getNode('later'))
+  history.undo(project, file)
+  assert.ok(project.getNode(map.id))
+  history.redo(project, file)
+  assert.equal(cols(), 12)
+})

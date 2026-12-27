@@ -34,6 +34,9 @@ import type { Keep } from '@maquest/core'
 import { logError, report } from './crash'
 import type { CrashReport } from '../shared/crashReport'
 
+/** A map's drawing as the history knows it: relative to the project. */
+const mapFile = (project: Project, id: string) => path.relative(project.root, project.mapPath(id))
+
 let current: Project | null = null
 let watcher: FSWatcher | null = null
 let history = new ProjectHistory()
@@ -426,13 +429,14 @@ export const handlers = {
     p()
     return history.status()
   },
-  undo: () => {
-    const status = history.undo(p())
+  /** `map`: only edits of that map's drawing, whatever else was changed since. */
+  undo: (map?: string) => {
+    const status = history.undo(p(), map && mapFile(p(), map))
     broadcast('project:changed')
     return status
   },
-  redo: () => {
-    const status = history.redo(p())
+  redo: (map?: string) => {
+    const status = history.redo(p(), map && mapFile(p(), map))
     broadcast('project:changed')
     return status
   },
