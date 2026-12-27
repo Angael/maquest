@@ -1,13 +1,13 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
-import { Copy, Castle, Trees, X, FolderOpen, Map as MapIcon, MoreHorizontal, Pencil, Play, Plus, Settings2, Trash2 } from 'lucide-react'
+import { CircleCheck, Copy, Castle, Trees, X, FolderOpen, Map as MapIcon, MoreHorizontal, Pencil, Play, Plus, Settings2, Trash2 } from 'lucide-react'
 import { emptyMap, mapDefaultsOf } from '@maquest/core/map'
 import type { StoryNode } from '@maquest/core/schema'
 import { api } from '../../lib/api'
 import { queryClient, useConfig, useMap, useNodes } from '../../lib/queries'
 import { useUI } from '../../lib/store'
-import { Button, IconButton, Input, Menu, MenuItem, MenuSeparator, Popover } from '../ui'
+import { Button, IconButton, Input, Menu, MenuItem, MenuSeparator, Popover, cn } from '../ui'
 import { MapThumb } from './MapThumb'
 import { MapSettingsForm } from './MapPanel'
 import { useMapUI } from './mapStore'
@@ -63,9 +63,10 @@ function MapCard({ node }: { node: StoryNode }) {
   const [renaming, setRenaming] = useState(false)
   const open = () => useUI.getState().openMap(node.id)
   const edit = () => {
-    useMapUI.getState().set({ viewMode: 'gm', tool: 'select' })
+    useMapUI.getState().set({ tool: 'select' })
     open()
   }
+  const toggleReady = () => void api.editMap(node.id, [{ op: 'ready', ready: !doc?.ready }]).then(refresh, failed)
   const rename = async (title: string) => {
     setRenaming(false)
     if (!title || title === node.title) return
@@ -91,7 +92,7 @@ function MapCard({ node }: { node: StoryNode }) {
   }
 
   const play = () => {
-    useMapUI.getState().set({ viewMode: 'player', tool: 'select', selected: [] })
+    useUI.getState().setMode('player')
     open()
   }
   const items = () => (
@@ -101,6 +102,9 @@ function MapCard({ node }: { node: StoryNode }) {
       </MenuItem>
       <MenuItem icon={Play} onClick={play}>
         Play
+      </MenuItem>
+      <MenuItem icon={CircleCheck} onClick={toggleReady}>
+        {doc?.ready ? 'Not ready to play' : 'Ready to play'}
       </MenuItem>
       <MenuSeparator />
       <MenuItem
@@ -175,6 +179,14 @@ function MapCard({ node }: { node: StoryNode }) {
             </>
           )}
         </div>
+        <IconButton
+          icon={CircleCheck}
+          label={doc?.ready ? 'Ready: listed in the players’ mode' : 'Mark as ready to play: lists it in the players’ mode'}
+          aria-label={`${node.title} is ready to play`}
+          active={!!doc?.ready}
+          className={cn(doc?.ready ? 'text-success hover:text-success' : 'text-fg-faint')}
+          onClick={toggleReady}
+        />
         <IconButton icon={Play} label="Play: open as the players see it (fog covers what they have not seen)" onClick={play} />
         <Menu align="end" trigger={<IconButton icon={MoreHorizontal} label={`More actions for ${node.title}`} />}>
           {items()}
@@ -223,9 +235,7 @@ export function NewMapDialog() {
     try {
       const node = await api.createMap(title, environment)
       await refresh()
-      useMapUI
-        .getState()
-        .set({ viewMode: 'gm', tool: environment === 'indoors' ? 'room' : 'solid', shape: 'rect', activeLayer: null, selected: [], cutter: false })
+      useMapUI.getState().set({ tool: environment === 'indoors' ? 'room' : 'solid', shape: 'rect', activeLayer: null, selected: [], cutter: false })
       close()
       useUI.getState().openMap(node.id)
     } catch (e) {

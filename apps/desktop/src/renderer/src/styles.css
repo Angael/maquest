@@ -134,6 +134,56 @@ textarea::placeholder {
 .popup-motion[data-ending-style] {
   transition-duration: 90ms;
 }
+/* Buttons around a thing on the map grow out of it. */
+.radial-motion {
+  transition:
+    opacity 140ms var(--ease-out),
+    transform 140ms var(--ease-out);
+}
+@starting-style {
+  .radial-motion {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+}
+/* The light panel unfolds from its button, which it covers: clipping keeps text and controls sharp while it grows. */
+.unfold-motion {
+  clip-path: inset(-3rem round 0.75rem);
+  transition:
+    clip-path 260ms var(--ease-drawer),
+    opacity 120ms var(--ease-out);
+}
+.unfold-motion[data-starting-style],
+.unfold-motion[data-ending-style] {
+  clip-path: inset(calc(100% - 2.5rem) calc(100% - var(--anchor-width)) 0 0 round 0.5rem);
+}
+.unfold-motion[data-ending-style] {
+  opacity: 0;
+  transition-duration: 160ms;
+}
+
+/* The ambient light control is a small sky: night, dusk and day lie on top of each other and fade with the level. */
+.sky {
+  background: linear-gradient(#0b1026, #1d2547 70%, #2b2f52);
+}
+.sky-stars {
+  background-image:
+    radial-gradient(1px 1px at 12% 30%, #fff, transparent), radial-gradient(1.5px 1.5px at 27% 62%, #dfe6ff, transparent),
+    radial-gradient(1px 1px at 38% 22%, #fff, transparent), radial-gradient(1px 1px at 52% 48%, #fff, transparent),
+    radial-gradient(1.5px 1.5px at 66% 18%, #fff3d6, transparent), radial-gradient(1px 1px at 78% 56%, #fff, transparent),
+    radial-gradient(1px 1px at 91% 28%, #dfe6ff, transparent);
+}
+.sky-dusk {
+  background: linear-gradient(#3b2f63, #a4506a 60%, #f0955a);
+}
+.sky-day {
+  background: linear-gradient(#4c93d6, #9ccbec 75%, #dcebea);
+}
+.sky-orb {
+  background: color-mix(in oklab, #ffd65c calc(var(--sun) * 100%), #e9edf7);
+  box-shadow: 0 0 calc(10px + 22px * var(--sun)) color-mix(in oklab, #ffcf4a calc(var(--sun) * 100%), #aebbe6);
+}
+
 /* Context menus appear instantly (like native ones) and fade out briefly. */
 .context-motion {
   transition: opacity 90ms var(--ease-out);

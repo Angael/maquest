@@ -16,6 +16,7 @@ import {
   LogIn,
   LogOut,
   MoreHorizontal,
+  Play,
   Trash2,
   X,
 } from 'lucide-react'
@@ -25,6 +26,7 @@ import type { CloudProject } from '@maquest/core'
 import type { RecentEntry } from '../../../main/handlers'
 import { api } from '../lib/api'
 import { useRecent } from '../lib/queries'
+import { useUI } from '../lib/store'
 import { errorText, useAccount, useCloudProjects } from '../lib/sync'
 import { ago } from '../lib/time'
 import { Button, IconButton, Input, Menu, MenuItem, MenuLabel, MenuSeparator, Select, Tooltip, cn } from './ui'
@@ -73,6 +75,7 @@ export function StartScreen() {
   /** What is running: 'app' for global actions, or the root / cloud id of the row being worked on. */
   const [busy, setBusy] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<Confirm | null>(null)
+  const playing = useUI((s) => s.mode === 'player')
   const nameInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -99,6 +102,16 @@ export function StartScreen() {
   }
   const openRecent = (r: RecentEntry) =>
     r.missing ? run(() => api.locateProject(r.root), { who: r.root }) : run(() => api.open(r.root), { where: 'Opening a project', who: r.root })
+  /** Opens a project straight in the players' mode. */
+  const play = (r: RecentEntry) =>
+    run(
+      async () => {
+        const opened = await api.open(r.root)
+        useUI.getState().setMode('player')
+        return opened
+      },
+      { where: 'Opening a project', who: r.root },
+    )
   const download = (p: CloudProject) => run(() => api.downloadProject(p.id, p.name), { who: p.id, explain: (m) => `Couldn’t download “${p.name}”: ${m}` })
 
   useOpenFolderShortcut(() => !busy && void run(() => api.pickFolder(), { where: 'Opening a project folder' }))
@@ -135,6 +148,11 @@ export function StartScreen() {
           <MenuItem icon={r.missing ? FolderSearch : FolderOpen} disabled={!!busy} onClick={() => void openRecent(r)}>
             {r.missing ? 'Locate…' : 'Open'}
           </MenuItem>
+          {!r.missing && (
+            <MenuItem icon={Play} disabled={!!busy} onClick={() => void play(r)}>
+              Play
+            </MenuItem>
+          )}
           <MenuSeparator />
         </>
       )}
@@ -202,6 +220,8 @@ export function StartScreen() {
       </MenuItem>
     </>
   )
+
+  if (playing) return <PlayStart projects={local.filter((r) => !r.missing && !r.error)} busy={busy} error={error} onPlay={(r) => void play(r)} />
 
   return (
     <div className="flex h-full flex-col">
@@ -307,6 +327,7 @@ export function StartScreen() {
                   disabled={!!busy}
                   onOpen={() => void openRecent(r)}
                   items={(withOpen) => recentItems(r, withOpen)}
+                  onPlay={r.missing || r.error ? undefined : () => void play(r)}
                   aside={
                     r.missing ? (
                       <span className="flex shrink-0 items-center gap-1 text-xs text-danger" title={`${r.error}. Click to locate it.`}>
@@ -375,6 +396,61 @@ export function StartScreen() {
   )
 }
 
+/** The start screen in the players' mode: pick a game, nothing else. */
+function PlayStart({
+  projects,
+  busy,
+  error,
+  onPlay,
+}: {
+  projects: RecentEntry[]
+  busy: string | null
+  error: string | null
+  onPlay: (r: RecentEntry) => void
+}) {
+  return (
+    <div className="flex h-full flex-col">
+      <TitleBar>
+        <div className="flex-1" />
+      </TitleBar>
+      <main className="flex min-h-0 flex-1 justify-center overflow-y-auto bg-app bg-[radial-gradient(80%_60%_at_50%_0%,var(--color-panel),transparent)] px-6">
+        <div className="my-auto w-full max-w-[520px] py-14">
+          <h1 className="mb-6 text-center font-serif text-2xl font-semibold text-fg">What are we playing?</h1>
+          {error && (
+            <div role="alert" className="mb-4 rounded-md bg-danger-soft px-3 py-2 text-sm wrap-anywhere text-danger">
+              {error}
+            </div>
+          )}
+          {projects.length === 0 && (
+            <p className="text-center text-sm text-pretty text-fg-subtle">No projects on this computer yet. Switch to GM to make one.</p>
+          )}
+          <ul className="space-y-1">
+            {projects.map((r) => (
+              <li key={r.root}>
+                <button
+                  type="button"
+                  data-project-row
+                  disabled={!!busy}
+                  onClick={() => onPlay(r)}
+                  onKeyDown={rowKeys}
+                  className="flex h-12 w-full items-center gap-3 rounded-lg px-4 text-left text-base text-fg outline-none hover:bg-hover focus-visible:ring-2 focus-visible:ring-accent/70"
+                >
+                  {busy === r.root ? (
+                    <LoaderCircle size={16} className="shrink-0 animate-spin text-fg-subtle" aria-hidden />
+                  ) : (
+                    <Play size={16} className="shrink-0 text-accent-text" aria-hidden />
+                  )}
+                  <span className="truncate">{r.config.name}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </main>
+    </div>
+  )
+}
+
 function ProjectSection({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (
     <section className="mt-10" aria-labelledby={`${id}-heading`}>
@@ -397,6 +473,7 @@ function ProjectRow(props: {
   disabled: boolean
   onOpen: () => void
   items: (withOpen: boolean) => ReactNode
+  onPlay?: () => void
 }) {
   return (
     <li
@@ -417,7 +494,7 @@ function ProjectRow(props: {
           <span className="truncate text-sm text-fg">{props.title}</span>
           <span className="truncate text-2xs text-fg-faint">{props.subtitle}</span>
         </span>
-        <span className="flex shrink-0 items-center pr-8">
+        <span className={cn('flex shrink-0 items-center', props.onPlay ? 'pr-15' : 'pr-8')}>
           {props.busy ? (
             <span className="flex items-center gap-1 text-xs text-fg-subtle">
               <LoaderCircle size={13} className="animate-spin" aria-hidden />
@@ -428,6 +505,18 @@ function ProjectRow(props: {
           )}
         </span>
       </button>
+      {props.onPlay && (
+        <div className="absolute right-8.5">
+          <IconButton
+            icon={Play}
+            size="sm"
+            label="Play: open as the players see it"
+            aria-label={`Play ${props.title}`}
+            disabled={props.disabled}
+            onClick={props.onPlay}
+          />
+        </div>
+      )}
       <div className="absolute right-1.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 has-[[data-popup-open]]:opacity-100">
         <Menu align="end" trigger={<IconButton icon={MoreHorizontal} size="sm" label={`More actions for ${props.title}`} disabled={props.disabled} />}>
           {props.items(false)}

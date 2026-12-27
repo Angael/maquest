@@ -12,6 +12,7 @@ import { Guidelines } from './components/Guidelines'
 import { Types } from './components/Types'
 import { MapEditor } from './components/map/MapEditor'
 import { MapList, NewMapDialog } from './components/map/MapList'
+import { PlayList } from './components/map/PlayList'
 import { InspectorPanel } from './components/InspectorPanel'
 import { CommandPalette } from './components/CommandPalette'
 import { UpdateToast } from './components/UpdateToast'
@@ -55,6 +56,7 @@ function Main() {
   const { data: current, isLoading } = useCurrent()
   const mapId = useUI((s) => s.map)
   const view = useUI((s) => s.view)
+  const playing = useUI((s) => s.mode === 'player')
   const selection = useUI((s) => s.selection)
   const page = isLoading ? null : current ? view : 'start'
   // Each view counts as a page on the usage dashboard.
@@ -86,31 +88,38 @@ function Main() {
     <ErrorBoundary key={current.root} where="Showing the project" onClose={() => api.close()}>
       <ReactFlowProvider>
         <WindowTitle project={current.config.name} />
-        <SyncNotices key={`notices:${current.root}`} />
-        <ConflictDialog />
+        {/* The players' screen shows maps and nothing that could give the story away. */}
+        {!playing && (
+          <>
+            <SyncNotices key={`notices:${current.root}`} />
+            <ConflictDialog />
+            <ShortcutsDialog />
+          </>
+        )}
         <ImageViewer />
-        <ShortcutsDialog />
         <ContextMenuHost />
         <div className="flex h-full flex-col bg-app">
-          <CommandPalette />
-          <NewMapDialog />
+          {!playing && <CommandPalette />}
+          {!playing && <NewMapDialog />}
           <TopBar />
           <div className="flex min-h-0 flex-1">
-            <Sidebar />
+            {!playing && <Sidebar />}
             <main className="relative min-w-0 flex-1 bg-app">
               {/* The canvas stays mounted so other views keep its viewport. */}
-              <div
-                className={view === 'canvas' ? 'absolute inset-0' : 'pointer-events-none invisible absolute inset-0 -z-10 [&_*]:invisible!'}
-                aria-hidden={view !== 'canvas'}
-              >
-                <Canvas />
-              </div>
+              {!playing && (
+                <div
+                  className={view === 'canvas' ? 'absolute inset-0' : 'pointer-events-none invisible absolute inset-0 -z-10 [&_*]:invisible!'}
+                  aria-hidden={view !== 'canvas'}
+                >
+                  <Canvas />
+                </div>
+              )}
               {view === 'backlog' && <Backlog />}
               {view === 'guidelines' && <Guidelines />}
               {view === 'types' && <Types />}
-              {view === 'maps' && <MapList />}
+              {view === 'maps' && (playing ? <PlayList /> : <MapList />)}
               {view === 'map' && <MapEditor key={mapId} />}
-              <LiveNotesPanel />
+              {!playing && <LiveNotesPanel />}
             </main>
             {selection && INSPECTOR_VIEWS.has(view) && (
               <InspectorPanel>

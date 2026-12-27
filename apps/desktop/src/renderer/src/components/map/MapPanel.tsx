@@ -59,7 +59,7 @@ const KIND: Record<MapObjectKind | 'token', { label: string; icon: LucideIcon }>
   token: { label: 'Token', icon: UserRound },
 }
 
-/** Radii are stored in cells but read in the map's unit (a 60 ft darkvision, not 12 cells). */
+/** Radii are stored in cells but read in the map's unit (a 60 ft reach, not 12 cells). */
 function UnitField({ doc, label, cells, onChange, min = 0 }: { doc: MapDoc; label: string; cells: number; onChange: (cells: number) => void; min?: number }) {
   const { amount, name } = doc.grid.unit
   return (
@@ -135,7 +135,7 @@ export function SelectionPanel({ doc, commit }: Props) {
       </header>
       <div className="min-h-0 space-y-1.5 overflow-y-auto overscroll-contain px-3 py-3">
         {one && 'kind' in one && <ObjectFields doc={doc} o={one} patch={patch} />}
-        {one && !('kind' in one) && <TokenFields doc={doc} t={one} patch={patch} />}
+        {one && !('kind' in one) && <TokenFields t={one} patch={patch} />}
         {one && doc.layers.length > 0 && (
           <div className="pt-1.5">
             <Label className="mb-1">On layers</Label>
@@ -268,6 +268,7 @@ function ObjectFields({ doc, o, patch }: { doc: MapDoc; o: MapObject; patch: (p:
       )}
       {o.kind === 'light' && (
         <>
+          <Toggle label="Lit" checked={!o.off} onChange={(on) => patch({ off: on ? undefined : true })} />
           <Row label="Strength" labelClass="w-16">
             <LevelSlider label="Light strength" value={o.level} onChange={(level) => patch({ level })} className="flex-1" />
           </Row>
@@ -332,7 +333,7 @@ const HINT: Record<MapObjectKind, string> = {
   zone: RESIZE_HINT,
 }
 
-function TokenFields({ doc, t, patch }: { doc: MapDoc; t: Token; patch: (p: Record<string, unknown>) => void }) {
+function TokenFields({ t, patch }: { t: Token; patch: (p: Record<string, unknown>) => void }) {
   const { data: nodes = [] } = useNodes()
   const characters = nodes.filter((n) => n.type === 'character')
   return (
@@ -367,19 +368,10 @@ function TokenFields({ doc, t, patch }: { doc: MapDoc; t: Token; patch: (p: Reco
         <Toggle label="Player (reveals fog)" checked={t.player} onChange={(player) => patch({ player })} />
         <Toggle label="Hidden" checked={!!t.hidden} onChange={(hidden) => patch({ hidden: hidden || undefined })} />
       </div>
-      <Segmented
-        label="Vision"
-        value={t.vision === undefined ? 'all' : 'limited'}
-        onChange={(v) => patch({ vision: v === 'all' ? undefined : 12 })}
-        options={[
-          { value: 'all', label: 'Unlimited sight', showLabel: true },
-          { value: 'limited', label: 'Limited sight', showLabel: true },
-        ]}
-      />
-      {t.vision !== undefined && <UnitField doc={doc} label="Vision" cells={t.vision} onChange={(vision) => patch({ vision })} />}
-      <UnitField doc={doc} label="Darkvision" cells={t.darkvision ?? 0} onChange={(darkvision) => patch({ darkvision: darkvision || undefined })} />
       <NumField label="Size" labelClass="w-16" value={t.size} min={0.25} step={0.5} suffix="cells" onChange={(size) => patch({ size })} />
-      <p className="text-2xs leading-4 text-fg-faint">Drag the handles on the map: the corner square resizes, the ring handles set vision and darkvision.</p>
+      <p className="text-2xs leading-4 text-fg-faint">
+        Drag the corner square on the map to resize. How far characters see is set for the whole map under Light.
+      </p>
     </>
   )
 }

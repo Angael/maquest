@@ -8,7 +8,15 @@ import type { LayoutMode } from '@maquest/core/layout'
 export type View = 'canvas' | 'backlog' | 'guidelines' | 'types' | 'maps' | 'map'
 export type Selection = { kind: 'node'; id: string } | { kind: 'edge'; id: string } | null
 
+/** gm: the whole app. player: only maps that are ready to play, as the players see them. */
+export type Mode = 'gm' | 'player'
+
 type UI = {
+  /** Chosen in the title bar, also before a project is open. Not persisted. */
+  mode: Mode
+  /** The view to go back to when the GM leaves the players' mode. */
+  viewBeforePlay: View | null
+  setMode: (mode: Mode) => void
   view: View
   selection: Selection
   /** Selected nodes; on the canvas these are card keys (see entityOf). */
@@ -86,6 +94,9 @@ type UI = {
   setLayoutMode: (mode: LayoutMode) => void
 }
 
+/** All that the players' mode shows. */
+const PLAY_VIEWS = new Set<View>(['maps', 'map'])
+
 const toggle = <T>(list: T[], v: T) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v])
 
 /** A lone tab for the viewed node is just the normal view, so drop it and hide the strip. */
@@ -93,7 +104,21 @@ const solo = (tabs: string[], viewed: string | null | undefined) => (tabs.length
 
 export const useUI = create<UI>()(
   persist(
-    (set) => ({
+    (set, get) => ({
+      mode: 'gm',
+      viewBeforePlay: null,
+      setMode: (mode) => {
+        const { mode: before, view, viewBeforePlay } = get()
+        if (mode === before) return
+        if (mode === 'player') {
+          // An open map stays open; everything else gives way to the list of maps.
+          if (view !== 'map') get().setView('maps')
+          set({ mode, viewBeforePlay: view, paletteOpen: false, shortcutsOpen: false })
+        } else {
+          set({ mode, viewBeforePlay: null })
+          if (view !== 'map' && viewBeforePlay) get().setView(viewBeforePlay)
+        }
+      },
       view: 'canvas',
       selection: null,
       selectedNodeIds: [],
@@ -163,7 +188,7 @@ export const useUI = create<UI>()(
       setPaletteOpen: (paletteOpen, query = '') => set({ paletteOpen, paletteQuery: query }),
       setView: (view) =>
         set((s) =>
-          s.view === view
+          s.view === view || (s.mode === 'player' && !PLAY_VIEWS.has(view))
             ? {}
             : {
                 view,
@@ -172,15 +197,22 @@ export const useUI = create<UI>()(
               },
         ),
       focusNode: (id, board) =>
-        set((s) => ({
-          ...(s.view === 'canvas'
+        set((s) =>
+          s.mode === 'player'
             ? {}
-            : { view: 'canvas' as const, viewSelections: { ...s.viewSelections, [s.view]: { selection: s.selection, selectedNodeIds: s.selectedNodeIds } } }),
-          ...(board ? { board } : {}),
-          selection: { kind: 'node' as const, id },
-          selectedNodeIds: [id],
-          pendingFocus: id,
-        })),
+            : {
+                ...(s.view === 'canvas'
+                  ? {}
+                  : {
+                      view: 'canvas' as const,
+                      viewSelections: { ...s.viewSelections, [s.view]: { selection: s.selection, selectedNodeIds: s.selectedNodeIds } },
+                    }),
+                ...(board ? { board } : {}),
+                selection: { kind: 'node' as const, id },
+                selectedNodeIds: [id],
+                pendingFocus: id,
+              },
+        ),
       select: (selection) => set({ selection, selectedNodeIds: selection?.kind === 'node' ? [selection.id] : [] }),
       selectNodes: (selectedNodeIds) =>
         set((s) => {

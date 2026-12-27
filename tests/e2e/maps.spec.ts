@@ -63,8 +63,7 @@ test('a map node opens in the editor, draws rooms, measures and follows agent ed
   // Select tool: dragging a player token with fog on reveals what it saw.
   await page.keyboard.press('Escape')
   await page.keyboard.press('v')
-  await page.getByRole('button', { name: /Fog of war off/ }).click()
-  await expect.poll(() => project.readMap(mapId).fog.enabled).toBe(true)
+  expect(project.readMap(mapId).fog.enabled).toBe(true)
   await drag(page, [4.5, 5.5], [7.5, 5.5])
   await expect.poll(() => project.readMap(mapId).tokens[0].x).toBe(7.5)
   expect(project.readMap(mapId).fog.explored.length).toBeGreaterThan(0)
@@ -142,10 +141,12 @@ test('stencil rotates before applying, terrain is brushed and erased, grid drags
   await expect(page.locator('[data-brush-guide]')).toBeAttached()
   await page.mouse.click(b.x, b.y)
   await page.keyboard.up('Shift')
-  await expect.poll(() => project.readMap(mapId).objects.filter((o) => o.kind === 'area').length).toBe(2)
+  // Strokes of the same terrain are one patch.
+  await expect.poll(() => JSON.stringify(project.readMap(mapId).objects.find((o) => o.kind === 'area')).length).toBeGreaterThan(600)
+  expect(project.readMap(mapId).objects.filter((o) => o.kind === 'area')).toHaveLength(1)
   await page.keyboard.press('a')
   await drag(page, [14, 2], [14, 6])
-  await expect.poll(() => project.readMap(mapId).objects.filter((o) => o.kind === 'area').length).toBe(3)
+  await expect.poll(() => project.readMap(mapId).objects.filter((o) => o.kind === 'area').length).toBe(2)
   await page.getByRole('button', { name: 'Ink-saving patterns' }).click()
   await expect.poll(() => project.readMap(mapId).ink).toBe(true)
 
@@ -281,9 +282,9 @@ test('joined spaces, token kinds, Play, and grabbing things outside the map', as
 
   // Play opens the map as the players see it: no building tools.
   await page.getByRole('navigation', { name: 'Views' }).getByRole('button', { name: 'Maps', exact: true }).click()
-  await page.getByRole('button', { name: /^Play/ }).click()
+  await page.locator('[data-map-list]').getByRole('button', { name: /^Play/ }).click()
   await expect(page.getByRole('img', { name: 'Map' })).toBeVisible()
-  await expect(page.getByRole('group', { name: 'View as' }).getByRole('button', { name: 'Players' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByRole('group', { name: 'Mode' }).getByRole('button', { name: 'Players' })).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByRole('toolbar', { name: 'Build' })).toHaveCount(0)
 })
 
@@ -301,10 +302,15 @@ test('a door fills a corridor, moves with the mouse, stretches by one end and ha
   await page.mouse.click(spot.x, spot.y)
   await expect.poll(() => doorOf(project)).toMatchObject({ x: 13, y: 6, width: 1.75, rotation: 90 })
 
-  const menu = page.locator('[data-door-menu]')
-  await menu.getByRole('button', { name: 'Double door' }).click()
+  const menu = page.locator('[data-radial-menu]')
+  await menu.getByRole('button', { name: 'Double' }).click()
   await menu.getByRole('button', { name: /See-through/ }).click()
+  // Opening changes nothing about where the buttons are.
+  const places = () => menu.getByRole('button').evaluateAll((all) => all.map((b) => [b.getBoundingClientRect().x, b.getBoundingClientRect().y]))
+  const before = await places()
   await menu.getByRole('button', { name: 'Open' }).click()
+  await expect(menu.getByRole('button', { name: 'Close' })).toBeVisible()
+  expect(await places()).toEqual(before)
   await expect.poll(() => doorOf(project)).toMatchObject({ variant: 'double', transparent: true, open: true })
   await page.keyboard.press('o')
   await expect.poll(() => doorOf(project)?.open).toBe(false)
@@ -369,13 +375,23 @@ test('lamps and room zones light the map in percent, and the simulation turns of
   const inside = await at(page, 7, 7.5)
   await page.mouse.click(inside.x, inside.y)
   await expect.poll(() => project.readMap(mapId).objects.find((o) => o.kind === 'zone')).toMatchObject({ x: 6, y: 6, level: 60 })
+  await page.getByRole('button', { name: 'Light and sight' }).click()
   const slider = page.getByRole('slider', { name: 'Ambient light' })
   await slider.focus()
   await page.keyboard.press('ArrowRight')
   await expect.poll(() => project.readMap(mapId).light.ambient).toBe(20)
   await page.keyboard.press('Control+z')
   await expect.poll(() => project.readMap(mapId).light.ambient).toBe(15)
-  await page.getByRole('button', { name: 'Simulated light on' }).click()
+  // How far characters see is one setting of the map.
+  const far = page.getByRole('slider', { name: 'In light' })
+  await far.focus()
+  await page.keyboard.press('Home')
+  await expect.poll(() => project.readMap(mapId).sight.range).toBe(1)
+  await page.keyboard.press('End')
+  await expect.poll(() => project.readMap(mapId).sight.range).toBeUndefined()
+  await page.getByRole('switch', { name: 'Fog of war' }).click()
+  await expect.poll(() => project.readMap(mapId).fog.enabled).toBe(false)
+  await page.getByRole('switch', { name: 'Simulate light' }).click()
   await expect(page.locator('[data-map-viewport] [data-light]')).toHaveCount(0)
 })
 
@@ -412,4 +428,81 @@ test('resizing follows graphics apps: Shift keeps proportions, Alt works from th
     },
   })
   expect(JSON.stringify(wall())).not.toContain('"out"')
+})
+
+test('the map grows to the left and upwards with the drawing in place', async ({ desktop: { page, project } }) => {
+  await page.getByRole('button', { name: 'Open map Old Mill' }).click()
+  const cell = (await at(page, 1, 0)).x - (await at(page, 0, 0)).x
+  const pull = async (name: string, dx: number, dy: number) => {
+    const box = (await page.getByRole('button', { name }).boundingBox())!
+    await page.mouse.move(box.x + 8, box.y + 8)
+    await page.mouse.down()
+    await page.mouse.move(box.x + 8 + dx, box.y + 8 + dy, { steps: 5 })
+    // The room stays where it was on the screen while the edge moves.
+    await page.mouse.up()
+  }
+  await pull('Extend to the left', -3 * cell, 0)
+  await expect.poll(() => project.readMap(mapId).grid.cols).toBe(23)
+  expect(project.readMap(mapId).objects[0].x).toBe(9)
+  await page.getByRole('button', { name: 'Extend upwards' }).focus()
+  await page.keyboard.press('ArrowUp')
+  await expect.poll(() => project.readMap(mapId).grid.rows).toBe(13)
+  expect(project.readMap(mapId).tokens[0]).toMatchObject({ x: 7.5, y: 6.5 })
+})
+
+test('players mode lists ready maps by name and lets characters use doors and lamps, nothing more', async ({ desktop: { page, project } }) => {
+  project.editMap(mapId, [
+    { op: 'add', object: { kind: 'door', id: 'door', x: 10, y: 6, rotation: 90, width: 2 } },
+    { op: 'add', object: { kind: 'door', id: 'secret', x: 6, y: 3, width: 1, variant: 'secret' } },
+    { op: 'add', object: { kind: 'light', id: 'torch', x: 8, y: 8 } },
+    { op: 'light', enabled: true, ambient: 60 },
+  ])
+  const mode = page.getByRole('group', { name: 'Mode' })
+  await mode.getByRole('button', { name: 'Players' }).click()
+  await expect(page.getByText('No map is ready to play yet', { exact: false })).toBeVisible()
+  await expect(page.locator('.react-flow')).toHaveCount(0)
+  await expect(page.getByRole('navigation', { name: 'Views' })).toHaveCount(0)
+  await page.keyboard.press('Control+k')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  await mode.getByRole('button', { name: 'GM' }).click()
+  await expect(page.locator('.react-flow__node').first()).toBeVisible()
+  await page.getByRole('button', { name: 'Open map Old Mill' }).click()
+  await page.getByRole('button', { name: 'Not ready' }).click()
+  await expect.poll(() => project.readMap(mapId).ready).toBe(true)
+  await page.getByRole('button', { name: 'All maps' }).click()
+  await mode.getByRole('button', { name: 'Players' }).click()
+  await page.locator('[data-play-list]').getByRole('button', { name: 'Old Mill' }).click()
+
+  const menu = page.locator('[data-radial-menu]')
+  const door = await at(page, 10, 6)
+  await page.mouse.click(door.x, door.y)
+  await expect(menu.getByRole('button')).toHaveText([/^Open/, /^Break/])
+  await page.keyboard.press('Delete')
+  await menu.getByRole('button', { name: 'Open' }).click()
+  await expect.poll(() => doorOf(project)?.open).toBe(true)
+  const lamp = await at(page, 8, 8)
+  await page.mouse.click(lamp.x, lamp.y)
+  await expect(menu.getByRole('button')).toHaveText([/^Put out/])
+  await page.keyboard.press('o')
+  await expect.poll(() => project.readMap(mapId).objects.find((o) => o.id === 'torch')).toMatchObject({ off: true })
+  // A secret door gives nothing away, and what players use never moves.
+  const secret = await at(page, 6, 3)
+  await page.mouse.click(secret.x, secret.y)
+  await expect(menu).toHaveCount(0)
+  await drag(page, [10, 6], [14, 8])
+  expect(doorOf(project)).toMatchObject({ x: 10, y: 6 })
+})
+
+test('a project opens straight in the players mode from the start screen', async ({ desktop: { page, project } }) => {
+  project.editMap(mapId, [{ op: 'ready', ready: true }])
+  await page.getByRole('button', { name: /^Project:/ }).click()
+  await page.getByRole('menuitem', { name: 'Close project' }).click()
+  await page.getByRole('button', { name: 'Play Playwright fixture' }).click()
+  await expect(page.locator('[data-play-list]').getByRole('button', { name: 'Old Mill' })).toBeVisible()
+  await page.getByRole('button', { name: 'Close project' }).click()
+  await expect(page.getByRole('heading', { name: 'What are we playing?' })).toBeVisible()
+  await expect(page.getByPlaceholder('Project name…')).toHaveCount(0)
+  await page.getByRole('group', { name: 'Mode' }).getByRole('button', { name: 'GM' }).click()
+  await expect(page.getByPlaceholder('Project name…')).toBeVisible()
 })

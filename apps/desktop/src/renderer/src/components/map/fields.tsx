@@ -178,47 +178,37 @@ export function Section({ title, children, action, className }: { title: string;
   )
 }
 
-/** A 0–100 % slider. It previews while dragged and saves once on release, so one drag is one undo step. */
-export function LevelSlider({
-  label,
-  value,
-  onPreview,
-  onChange,
-  className,
-}: {
-  label: string
-  value: number
-  onPreview?: (v: number) => void
-  onChange: (v: number) => void
-  className?: string
-}) {
+/** The value shown while a slider moves, saved once on release, so one drag is one undo step. */
+export function useDraft(value: number, onChange: (v: number) => void, onPreview?: (v: number) => void) {
   const [draft, setDraft] = useState<number | null>(null)
-  const shown = Math.round(draft ?? value)
   const save = () => {
     if (draft === null) return
     setDraft(null)
+    // Always saved: the preview already changed `value` to the draft.
     onChange(draft)
   }
+  const input = {
+    onChange: (e: { target: { value: string } }) => {
+      const v = Number(e.target.value)
+      setDraft(v)
+      onPreview?.(v)
+    },
+    onPointerUp: save,
+    onKeyUp: save,
+    onBlur: save,
+  }
+  return { shown: draft ?? value, input }
+}
+
+type SliderProps = { label: string; value: number; onPreview?: (v: number) => void; onChange: (v: number) => void; className?: string }
+
+/** A 0–100 % slider. */
+export function LevelSlider({ label, value, onPreview, onChange, className }: SliderProps) {
+  const { shown, input } = useDraft(value, onChange, onPreview)
   return (
     <span className={cn('flex min-w-0 items-center gap-2', className)}>
-      <input
-        type="range"
-        min={0}
-        max={100}
-        step={5}
-        value={shown}
-        aria-label={label}
-        className="w-24 min-w-0 flex-1 accent-accent"
-        onChange={(e) => {
-          const v = Number(e.target.value)
-          setDraft(v)
-          onPreview?.(v)
-        }}
-        onPointerUp={save}
-        onKeyUp={save}
-        onBlur={save}
-      />
-      <span className="tabular w-9 shrink-0 text-right text-xs text-fg-muted">{shown}%</span>
+      <input type="range" min={0} max={100} step={5} value={shown} aria-label={label} className="w-24 min-w-0 flex-1 accent-accent" {...input} />
+      <span className="tabular w-9 shrink-0 text-right text-xs text-fg-muted">{Math.round(shown)}%</span>
     </span>
   )
 }

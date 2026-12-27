@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Copy, Minus, Square, X } from 'lucide-react'
 import { cn } from './ui'
+import { ModeSwitch } from './ModeSwitch'
 
 const isMac = window.maquest.platform === 'darwin'
 
@@ -22,6 +23,8 @@ export function TitleBar({ children, className }: { children?: ReactNode; classN
       }}
     >
       {children}
+      <ModeSwitch />
+      {isMac && <span className="w-1" />}
       {!isMac && <WindowControls />}
     </header>
   )
