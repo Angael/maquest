@@ -761,7 +761,7 @@ export function MapViewport({ doc, commit, mapId }: { doc: MapDoc; commit: (next
       case 'pen':
         return
       case 'ruler':
-        setRuler((r) => (r ? { ...r, end: p, cells: traceCell(r.cells, cellOf(p)) } : r))
+        setRuler((r) => (r ? { ...r, end: p, cells: traceCell(r.cells, cellOf(p), e.shiftKey) } : r))
         return
       case 'marquee':
         setMarquee({ a: g.start, b: p })

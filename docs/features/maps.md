@@ -18,7 +18,8 @@ feature can continue across conversations and agents. Branch for the first itera
 - [x] Light, vision and fog of war: drag player tokens through the map, the map reveals what they see.
 - [x] Grid:
   - [x] customizable cell count;
-  - [x] ruler: straight line, or "cells the cursor passed through", measured center to center;
+  - [x] ruler: straight line, or "cells the cursor passed through", measured center to center; diagonals ignore
+        clipped cells, Shift keeps square corners;
   - [x] grid unit (e.g. D&D 2024 "5 ft", or "100 m") so the ruler reports real distances.
 
 ## Design
@@ -204,3 +205,4 @@ Phase 1 is implemented on branch `feat/map-maker`. All requirements above have a
   that always merge, straight wall lines, graphics-app resize modifiers, vertical tool options, undo with focused controls.
 - 2026-12-28 — Phase 6: GM/Players modes for the whole app, radial menus for doors and lamps, one light panel, map-wide sight
   ranges, extending left and up, merging terrain with seamless textures, no sight inside rock, undo fixes.
+- 2026-12-28 — The "cells walked" ruler follows diagonals even when the pointer clips the cells beside them.
