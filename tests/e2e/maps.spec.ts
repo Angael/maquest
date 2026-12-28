@@ -59,6 +59,9 @@ test('a map node opens in the editor, draws rooms, measures and follows agent ed
   await page.keyboard.press('m')
   await drag(page, [8.5, 9.5], [11.5, 9.5])
   await expect(page.getByText(/^15 ft · 3 cells$/)).toBeVisible()
+  // A diagonal drag that clips the cells beside it is still three cells, not six.
+  await drag(page, [8.2, 6.8], [11.2, 9.8])
+  await expect(page.getByText(/^15 ft · 3 cells$/)).toBeVisible()
 
   // Select tool: dragging a player token with fog on reveals what it saw.
   await page.keyboard.press('Escape')

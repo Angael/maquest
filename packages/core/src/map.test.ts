@@ -314,6 +314,31 @@ test('ruler: line and traced cells with diagonal rules', () => {
   // Stepping back onto the previous cell undoes the step.
   assert.equal(traceCell(trace, [3, 4]).length, 5)
   assert.equal(formatDistance(5, { unit: { amount: 5, name: 'ft' } }), '25 ft')
+  // A diagonal drag that clips the cells beside it still measures the diagonal, unless corners are kept.
+  const stairs: Pair[] = [
+    [0, 0],
+    [1, 0],
+    [1, 1],
+    [1, 2],
+    [2, 2],
+    [3, 2],
+    [3, 3],
+  ]
+  const walk = (corners: boolean) => stairs.reduce<Pair[]>((path, c) => traceCell(path, c, corners), [])
+  assert.deepEqual(walk(false), [
+    [0, 0],
+    [1, 1],
+    [2, 2],
+    [3, 3],
+  ])
+  assert.deepEqual(walk(true), stairs)
+  // Turning back from a diagonal onto a clipped cell shortens the path instead of adding to it.
+  assert.deepEqual(traceCell(walk(false), [3, 2]), [
+    [0, 0],
+    [1, 1],
+    [2, 2],
+    [3, 2],
+  ])
 })
 
 test('bake and join make single path objects', () => {

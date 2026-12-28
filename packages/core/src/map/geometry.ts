@@ -616,16 +616,26 @@ export function cellLine(a: Pair, b: Pair): Pair[] {
   }
 }
 
-/** Appends a cell to a traced path, filling any gap so consecutive cells are neighbors. Returns the new path. */
-export function traceCell(path: readonly Pair[], cell: Pair): Pair[] {
+/**
+ * Appends a cell to a traced path, filling any gap so consecutive cells are neighbors. Returns the new path.
+ * A pointer moving diagonally nearly always clips the cells beside the diagonal, so a cell whose neighbors on the path
+ * touch each other is dropped. `corners` keeps those, for walking around something square.
+ */
+export function traceCell(path: readonly Pair[], cell: Pair, corners = false): Pair[] {
   const last = path.at(-1)
   if (!last) return [cell]
   if (last[0] === cell[0] && last[1] === cell[1]) return path as Pair[]
-  // Going back over the previous cell undoes the last step, so wiggles do not add distance.
-  const prev = path.at(-2)
-  if (prev && prev[0] === cell[0] && prev[1] === cell[1]) return path.slice(0, -1)
-  return [...path, ...cellLine(last, cell).slice(1)]
+  const reach = corners ? 0 : 1
+  const out = [...path]
+  for (const next of cellLine(last, cell).slice(1)) {
+    // Going back over the previous cell undoes the last step, so wiggles do not add distance.
+    while (out.length > 1 && chebyshev(out[out.length - 2], next) <= reach) out.pop()
+    if (chebyshev(out[out.length - 1], next) > 0) out.push(next)
+  }
+  return out
 }
+
+const chebyshev = (a: Pair, b: Pair) => Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]))
 
 /** Distance in cells walked from cell center to cell center along a path of neighboring cells. */
 export function pathCells(cells: readonly Pair[], rule: DiagonalRule): number {

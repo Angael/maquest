@@ -473,15 +473,18 @@ function RulerOptions() {
   const ruler = useMapUI((s) => s.ruler)
   const set = useMapUI((s) => s.set)
   return (
-    <ChoiceList
-      label="Ruler"
-      value={ruler}
-      onChange={(v) => set({ ruler: v })}
-      options={[
-        { value: 'cells', label: 'Cells walked', icon: Spline },
-        { value: 'line', label: 'Straight line', icon: Ruler },
-      ]}
-    />
+    <>
+      <ChoiceList
+        label="Ruler"
+        value={ruler}
+        onChange={(v) => set({ ruler: v })}
+        options={[
+          { value: 'cells', label: 'Cells walked', icon: Spline },
+          { value: 'line', label: 'Straight line', icon: Ruler },
+        ]}
+      />
+      {ruler === 'cells' && <Hint>Shift keeps square corners.</Hint>}
+    </>
   )
 }
 
