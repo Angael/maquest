@@ -327,10 +327,11 @@ export type Sight = {
   lit: Multi | null
 }
 
-export function sight(doc: MapDoc, objects = visibleObjects(doc), geo = wallGeometry(doc, objects)): Sight {
+/** What the players see. `draft` takes the coarse light of a drag; anything saved, like explored fog, needs the full one. */
+export function sight(doc: MapDoc, objects = visibleObjects(doc), geo = wallGeometry(doc, objects), draft = false): Sight {
   const segments = sightSegments(geo)
   const far = Math.hypot(doc.grid.cols, doc.grid.rows) + 2
-  const lit = doc.light.enabled ? litRegion(doc, lightField(doc, objects, geo)) : null
+  const lit = doc.light.enabled ? litRegion(doc, lightField(doc, objects, geo, draft)) : null
   let visible: Multi = []
   for (const t of doc.tokens) {
     if (!t.player || t.hidden || !layerVisible(doc, t.layers)) continue

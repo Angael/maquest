@@ -142,7 +142,8 @@ Phase 1 is implemented on branch `feat/map-maker`. All requirements above have a
   touches (`drawStructure`), and older `subtract` rooms on the layer are baked into plain outlines. Ctrl+A still moves everything.
 - **Light simulation** (core `light.ts`): `light { enabled, ambient 0-100 }`, `light` objects with `level` and `radius`, `zone`
   objects with a base `level`. Direct light has soft shadows; a screened diffusion with walls as barriers carries it around corners
-  and out of doors. The result is a small PNG laid over the SVG. Drags use a coarse draft, release computes the full picture.
+  and out of doors. The result is a small PNG laid over the SVG. Drags use a coarse draft,
+  also for the fog; release computes the full picture. Explored fog is always saved from the full one.
   Players see where the level is above `SEEN_LEVEL` (7%) or with darkvision. Old `fog.ambient`, `bright`/`dim` and `room.light`
   are upgraded when a map is read (`upgradeMap`).
 - **Doors** (core `doors.ts`): `doorSpot` fills corridors and gaps and snaps to their mouth, else to the nearest wall. Moving a
@@ -206,3 +207,4 @@ Phase 1 is implemented on branch `feat/map-maker`. All requirements above have a
 - 2026-12-28 — Phase 6: GM/Players modes for the whole app, radial menus for doors and lamps, one light panel, map-wide sight
   ranges, extending left and up, merging terrain with seamless textures, no sight inside rock, undo fixes.
 - 2026-12-28 — The "cells walked" ruler follows diagonals even when the pointer clips the cells beside them.
+- 2027-01-01 — Drags with fog and light on no longer compute the full light field each frame; the fog uses the coarse draft as well.
