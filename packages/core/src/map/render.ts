@@ -345,7 +345,7 @@ export function renderMap(doc: MapDoc, opts: RenderOptions = {}): Scene {
   const watched = opts.fog !== 'gm' || doc.tokens.some((t) => t.player)
   const fogOn = doc.fog.enabled && (opts.fog ?? 'none') !== 'none' && watched
   const lightOn = (opts.lighting ?? 'none') !== 'none' && doc.light.enabled
-  const sight = opts.sight ?? (fogOn ? computeSight(doc, objects, geometry) : undefined)
+  const sight = opts.sight ?? (fogOn ? computeSight(doc, objects, geometry, opts.draft) : undefined)
 
   // Patterns for every textured fill in use.
   const fills: Fill[] = [doc.style.background, doc.style.floor]

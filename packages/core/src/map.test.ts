@@ -15,6 +15,7 @@ import {
   moveDoorEnd,
   paintTerrain,
   regrid,
+  renderMap,
   areaRegions,
   emptyMap,
   explore,
@@ -646,4 +647,20 @@ test('a lamp that is out sheds no light', () => {
   assert.ok(lightField(out).level.every((v) => v === 0))
   // Players find it on their map all the same, to light it again.
   assert.match(mapSvg(out, { mode: 'play' }), /data-id="torch"/)
+})
+
+test('a draft render with fog and light never computes the full light field; sight does unless told otherwise', () => {
+  const doc = edit(emptyMap(), [
+    hero(5.5, 5.5),
+    { op: 'add', object: { kind: 'light', x: 13.3, y: 8.7, radius: 5 } },
+    { op: 'light', enabled: true, ambient: 0 },
+  ])
+  // A draft request hands back the full field once that is known, so its size tells whether anything computed the full one.
+  const known = () => lightField(doc, undefined, undefined, true).w
+  renderMap(doc, { fog: 'gm', lighting: 'gm', draft: true })
+  const coarse = known()
+  sight(doc)
+  const full = known()
+  assert.ok(coarse < full, `${coarse} samples across in a draft, ${full} in full`)
+  assert.equal(full, lightField(doc).w)
 })
