@@ -1,5 +1,18 @@
 # @maquest/desktop
 
+## 0.19.0
+
+### Minor Changes
+
+- e615059: Choose an indoor or outdoor map, carve spaces and build hatched walls directly, or move and rotate a stencil before applying. Paint and erase terrain with a brush, use Shift-click for straight strokes, drag the map edges to resize or change grid density, and switch to ink-saving patterns for SVG prints. Maps now share one view and visible text uses independent labels.
+- 54240ea: Switch between GM and Players in the title bar, or press Play on a project: players see only the names of maps marked ready, and the maps themselves. Doors and lamps have menus around them in both modes. One light button unfolds into the time of day, the fog of war (now on by default) and how far characters see in light and in the dark. Maps extend to the left and upwards too, painted terrain joins into one shape with a seamless pattern, characters inside rock see nothing, and undo no longer stops at notes that share an id.
+- c071ba9: Maps simulate light: lamps cast soft shadows and creep around corners, light zones set a whole room's level in percent, and the simulation can be turned off. Doors fill corridors and gaps by themselves, move and stretch with the mouse, and have their switches (open, double, window, see-through, broken) around them. Drawn spaces always merge into one shape, tool options open in a panel beside the tool with shortcut letters on the buttons, resizing follows Shift and Alt as in graphics apps, and undo works again after clicking a checkbox or slider.
+
+### Patch Changes
+
+- 2da3b59: Measuring diagonally with the ruler is easy: cells the pointer only clips on the way no longer add steps. Hold Shift to keep square corners.
+- a2219a0: Dragging lamps, doors and walls on maps with light and fog is smoother. Fog edges are slightly coarser during the drag and sharpen on release.
+
 ## 0.18.1
 
 ### Patch Changes
